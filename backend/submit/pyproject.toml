@@ -8,6 +8,7 @@ dependencies = [
     "boto3>=1.34.0",
     "python-ulid>=4.0.1",
     "mint-ticket",
+    "boto3-stubs~=1.43.104",
 ]
 
 [project.scripts]
