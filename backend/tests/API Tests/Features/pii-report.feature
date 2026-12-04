@@ -1,8 +1,9 @@
 Feature: View Spending History
 
   Background:
-    * url 'https://5m782q7f45.execute-api.us-east-1.amazonaws.com/dev/'
-  #   2) Create happy path scenario that passes with valid token.
+    * def baseUrl = 'https://5m782q7f45.execute-api.us-east-1.amazonaws.com/dev/'
+    * url baseUrl
+
   Scenario: Can't view spending history without valid token
     Given path '/pii-report'
     And header Authorization = "Bearer no good token"
@@ -16,24 +17,11 @@ Feature: View Spending History
     """
 
   Scenario: View spending history
-    Given path 'spending-history'
-    And request
-      """
-      {
-        "files": [
-          {
-            "filename": "requires_one_file.pdf",
-            "fileSizeBytes": 1048576
-          }
-        ]
-      }
-      """
-    When method post
-    Then status 200
-    * def authorization = 'Ticket ' + response.ticketId + ':' + response.secret
+    * def ticket = call read('create-authorization.feature') { baseUrl: '#(baseUrl)' }
+    * match ticket.authorization == '#string'
 
     Given path '/pii-report'
-    And header Authorization = authorization
+    And header Authorization = ticket.authorization
     When method get
     Then status 200
     And match response ==
