@@ -98,6 +98,40 @@ Feature: Spending History API on AWS API Gateway
     Then status 400
     And match response.error contains "below minimum allowed"
 
+  Scenario: Accept file at maximum size
+    Given path 'spending-history'
+    And request
+      """
+      {
+        "files": [
+          {
+            "filename": "jan.pdf",
+            "fileSizeBytes": 15728640
+          }
+        ]
+      }
+      """
+    When method post
+    Then status 200
+    And match response.error == '#notpresent'
+
+  Scenario: Reject file beyond maximum size
+    Given path 'spending-history'
+    And request
+      """
+      {
+        "files": [
+          {
+            "filename": "jan.pdf",
+            "fileSizeBytes": 15728641
+          }
+        ]
+      }
+      """
+    When method post
+    Then status 400
+    And match response.error contains "exceeds maximum allowed"
+
   Scenario: Reject duplicate filenames case-insensitively
     Given path 'spending-history'
     And request
