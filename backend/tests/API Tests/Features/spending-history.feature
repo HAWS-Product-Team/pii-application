@@ -1,4 +1,4 @@
-Feature: Spending History API on AWS API Gateway
+Feature: Spending History
 
   Background:
   * url 'https://5m782q7f45.execute-api.us-east-1.amazonaws.com/dev'
@@ -97,6 +97,23 @@ Feature: Spending History API on AWS API Gateway
     When method post
     Then status 400
     And match response.error contains "below minimum allowed"
+
+  Scenario: Accept file at this minimum size
+  Given path 'spending-history'
+  And request
+    """
+    {
+      "files": [
+        {
+          "filename": "jan.pdf",
+          "fileSizeBytes": 1048576
+        }
+      ]
+    }
+    """
+  When method post
+  Then status 200
+  And match response.error == '#notpresent'
 
   Scenario: Accept file at maximum size
     Given path 'spending-history'
