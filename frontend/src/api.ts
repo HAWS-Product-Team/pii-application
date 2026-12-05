@@ -62,7 +62,10 @@ export async function getUploadEndpoint(): Promise<string> {
         throw new Error("The API root did not provide an upload link.");
     }
 
-    return new URL(uploadLink.href, API_ROOT).toString();
+    return new URL(
+    uploadLink.href.replace(/^\/+/, ""),
+    API_ROOT
+).toString();
 }
 
 export async function createUploadSession(
