@@ -41,6 +41,7 @@ def default_env(monkeypatch):
     monkeypatch.setenv("MAX_TOTAL_BYTES", str(4 * 1024 * 1024 * 1024))
     monkeypatch.setenv("PRESIGNED_EXPIRY_SECONDS", "900")
     monkeypatch.setenv("TICKET_TTL_SECONDS", "86400")
+    monkeypatch.setenv("UPLOAD_DEADLINE_SECONDS", "3600")
 
 
 def test_cors_preflight_options():
@@ -267,7 +268,10 @@ def test_happy_path_with_proxy_event(default_env, mock_dynamodb, mock_s3):
     assert update_call["Key"] == {"ticket_id": {"S": body["ticketId"]}}
     assert update_call["ExpressionAttributeValues"][":new_status"] == {"S": "AWAITING_UPLOAD"}
     assert update_call["ExpressionAttributeValues"][":count"] == {"N": "2"}
+    assert update_call["ExpressionAttributeValues"][":deadline"]["N"].isdigit()
     assert update_call["ExpressionAttributeNames"]["#count"] == "expected_file_count"
+    assert update_call["ExpressionAttributeNames"]["#deadline"] == "upload_deadline_at"
+    assert "#deadline" in update_call["UpdateExpression"]
     assert update_call["ConditionExpression"] == "attribute_exists(ticket_id)"
 
     # Verify S3 presigned URL parameters: pinned ContentType = application/pdf
@@ -277,6 +281,20 @@ def test_happy_path_with_proxy_event(default_env, mock_dynamodb, mock_s3):
         assert call[1]["Params"]["Bucket"] == "pii-uploads-test"
         assert call[1]["Params"]["ContentType"] == "application/pdf"
         assert call[1]["ExpiresIn"] == 900
+
+
+@pytest.mark.parametrize("upload_deadline", ["900", "86400", "not-an-integer"])
+def test_invalid_upload_deadline_configuration_is_rejected(
+    default_env, monkeypatch, mock_dynamodb, mock_s3, upload_deadline
+):
+    monkeypatch.setenv("UPLOAD_DEADLINE_SECONDS", upload_deadline)
+    event = {"files": [{"filename": "jan.pdf", "fileSizeBytes": 2_000_000}]}
+
+    response = handler(event, dynamodb_client=mock_dynamodb, s3_client=mock_s3)
+
+    assert response["statusCode"] == 500
+    assert mock_dynamodb.put_item.call_count == 0
+    assert mock_s3.generate_presigned_url.call_count == 0
 
 
 def test_happy_path_direct_event_and_base64(default_env, mock_dynamodb, mock_s3):

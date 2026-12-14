@@ -49,6 +49,7 @@ Downstream architecture:
 - `MAX_TOTAL_BYTES` *(optional, integer, default: 4294967296 / 4 GiB)*: Maximum cumulative batch size.
 - `PRESIGNED_EXPIRY_SECONDS` *(optional, integer, default: 900)*: Presigned PUT URL expiration in seconds.
 - `TICKET_TTL_SECONDS` *(optional, integer, default: 86400)*: Ticket TTL in seconds passed to `mint_ticket`.
+- `UPLOAD_DEADLINE_SECONDS` *(optional, integer, default: 3600)*: Separate upload completion deadline; must exceed the presigned URL lifetime and remain shorter than ticket TTL.
 
 ## Event Contract (API Gateway Proxy & Direct Invocation)
 
@@ -137,9 +138,9 @@ Response Body JSON (deserialized `body`):
    - Execute a follow-up `dynamodb_client.update_item(...)` to set the upload expectations:
      - `TableName`: `TICKETS_TABLE_NAME`
      - `Key`: `{"ticket_id": {"S": ticket_id}}`
-     - `UpdateExpression`: `"SET #status = :new_status, #count = :count"`
-     - `ExpressionAttributeNames`: `{"#status": "job_status", "#count": "expected_file_count"}`
-     - `ExpressionAttributeValues`: `{":new_status": {"S": "AWAITING_UPLOAD"}, ":count": {"N": str(len(files))}}`
+     - `UpdateExpression`: `"SET #status = :new_status, #count = :count, #deadline = :deadline"`
+     - `ExpressionAttributeNames`: `{"#status": "job_status", "#count": "expected_file_count", "#deadline": "upload_deadline_at"}`
+     - `ExpressionAttributeValues`: Set the upload status/count and `upload_deadline_at` as epoch seconds (`now + UPLOAD_DEADLINE_SECONDS`).
      - `ConditionExpression`: `"attribute_exists(ticket_id)"`
    - *Note:* Attribute `expected_file_count` is stored in snake_case, consistent with `ticket_id`, `secret_hash`, and `job_status`.
 4. **Generate Presigned URLs:**
@@ -165,10 +166,10 @@ Clients injectable via module-level factory or parameters for testing.
 
 # Out of scope
 - Terraform for API Gateway route, IAM roles, DynamoDB table, S3 bucket.
-- The frontend UI / browser upload implementation and client-side retry logic.
+- Additional frontend features beyond the per-file retries and status check described in the upload flow.
 - `mint_ticket` internals (the issuer module is consumed as a dependency).
 - Starting Step Functions execution (owned by UploadWatcher).
-- Upload timeout sweeper / cleanup for abandoned uploads.
+- S3 object cleanup for partial uploads; this requires a lifecycle policy that does not delete source PDFs before the pipeline finishes.
 
 # Packaging
 - ZIP deployment package with dependencies (no container).
@@ -200,5 +201,7 @@ Add `backend/submit/submit_deployment.md`, mirroring the structure of `backend/p
 - `submit_deployment.md` accurately documents 256 MB / 15 s configuration, required environment variables, event/response contracts with CORS, and direct invocation examples.
 - Unit tests achieve at least 80% coverage covering validation, happy path orchestration, DynamoDB failure, and S3 presign handling.
 
-# Open item flagged
-- Count-based completion (enforced by UploadWatcher) assumes the user uploads exactly the declared set of files. If a file's PUT never succeeds or is abandoned, the ticket remains in `AWAITING_UPLOAD`. Mitigations for a later story: a client finalize endpoint or a scheduled sweeper Lambda that expires stuck tickets.
+# Upload deadline handling
+- Submit persists `upload_deadline_at` (epoch seconds) with `AWAITING_UPLOAD`, separately from the ticket TTL and presigned URL expiry.
+- `UPLOAD_DEADLINE_SECONDS` defaults to 3600 and must be longer than `PRESIGNED_EXPIRY_SECONDS` and shorter than `TICKET_TTL_SECONDS`.
+- The UploadWatcher sweeper reconciles S3 before conditionally changing an incomplete ticket to `UPLOAD_EXPIRED`; expired batches are restarted as a new batch, not resumed.

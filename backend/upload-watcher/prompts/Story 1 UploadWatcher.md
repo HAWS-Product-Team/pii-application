@@ -41,19 +41,22 @@ parsing. Keys look like `uploads/<ticketId>/<filename>.pdf`.
 ## Handler flow
 1. For each record, unquote the key and derive `ticketId` from
    `uploads/<ticketId>/...`.
-2. Count current `.pdf` objects under `uploads/<ticketId>/` (ListObjectsV2).
-3. Read the ticket row; compare count to `expectedFileCount`.
-4. If all present and `job_status == "AWAITING_UPLOAD"`:
-   - Conditionally flip `job_status` to `PROCESSING`
-     (`ConditionExpression` on the old value) — this makes the start **idempotent**
-     even if several `ObjectCreated` events fire near-simultaneously. Only one
-     invocation wins the write.
-   - Call Step Functions `StartExecution`, `name = ticketId`,
-     input `{ "input-s3-uri": "s3://<input-bucket>/uploads/<ticketId>" }`
-     (matches the Normalizer event contract).
-   - Treat `ExecutionAlreadyExists` as success (belt-and-suspenders alongside the
-     conditional flip).
-5. If not yet complete, do nothing (wait for later events).
+2. Read the ticket row and count PDF objects under `uploads/<ticketId>/` using
+   paginated `ListObjectsV2` calls. For tickets with `upload_deadline_at`, only
+   objects whose `LastModified` is at or before that timestamp count.
+3. If all expected PDFs are present and `job_status == "AWAITING_UPLOAD"`,
+   conditionally change the status to `STARTING_PIPELINE` before calling Step
+   Functions. This prevents a concurrent expiry transition from overwriting a
+   pipeline start.
+4. Call Step Functions `StartExecution`, `name = ticketId`, input
+   `{ "input-s3-uri": "s3://<input-bucket>/uploads/<ticketId>" }` (matches the
+   Normalizer event contract). Treat `ExecutionAlreadyExists` as success, then
+   conditionally change `STARTING_PIPELINE` to `PROCESSING`.
+5. If `StartExecution` fails, leave `STARTING_PIPELINE` for a later event or the
+   scheduled sweeper to retry. Retries use the same execution name and input.
+6. If the count is short, wait for a later event until the upload deadline. The
+   scheduled sweeper reconciles S3 at/after the deadline before conditionally
+   changing an incomplete `AWAITING_UPLOAD` ticket to `UPLOAD_EXPIRED`.
 
 Module: `backend/upload-watcher/src/upload_watcher/lambda_handler.py`
 Entry: `upload_watcher.lambda_handler.handler` | Python 3.12, arm64 | 256 MB | 30 s.
@@ -74,9 +77,9 @@ package and handler path use underscores (`upload_watcher.lambda_handler.handler
 
 # Out of scope
 - Terraform for the Lambda, its IAM role, and the S3 event/EventBridge wiring
-  (invoke permission, bucket notification, prefix filter).
-- `mint_ticket`, submit, the state machine definition, the /status authorizer.
-- The finalize/timeout mitigation for incomplete uploads (see Open item).
+  (invoke permission, bucket notification, prefix filter).  These will be handled in a separate infrastructure story.
+- `mint_ticket`, the state machine definition, and the `/status` authorizer.
+- A client finalize endpoint; the upload deadline sweeper is part of this upload flow.
 
 # Packaging
 - ZIP deployment package with dependencies (no container).
@@ -84,9 +87,9 @@ package and handler path use underscores (`upload_watcher.lambda_handler.handler
 - Build script `backend/upload-watcher/build_n_package_lambda.sh`, mirroring
   `backend/pdf2csv/build_n_package_lambda.sh`:
   1. Clean/create the build_lambda directory.
-  2. In a `public.ecr.aws/lambda/python:3.12` Docker container
-     (`--platform linux/arm64`), install uv and run
-     `uv pip install . --target build_lambda`.
+  2. Export production dependencies from `uv.lock`; in a
+     `public.ecr.aws/lambda/python:3.12` Docker container
+     (`--platform linux/arm64`), install them with uv and stage the package.
   3. Remove tests and __pycache__; strip .so files.
   4. Zip to `upload-watcher.zip`; print package name, SHA-256 digest, handler
      (`upload_watcher.lambda_handler.handler`), runtime, and target.
@@ -111,8 +114,9 @@ of `backend/pdf2csv/Normalizer_deployment.md`:
   (URL-decoded) key and counts PDFs under `uploads/<ticketId>/`.
 - The pipeline starts exactly once, only after all expected PDFs are present,
   named with the ticket ID; redelivered or concurrent S3 events do not double-start.
-- The status flip from `AWAITING_UPLOAD` to `PROCESSING` is conditional; a losing
-  concurrent invocation does not start a second execution.
+- The status transitions from `AWAITING_UPLOAD` to `STARTING_PIPELINE` and then
+  to `PROCESSING` are conditional; losing concurrent invocations do not start a
+  second execution or overwrite a later state.
 - `ExecutionAlreadyExists` is treated as success.
 - An event whose count is short results in no state change and no execution.
 - Non-matching keys are skipped without error.
@@ -122,14 +126,14 @@ of `backend/pdf2csv/Normalizer_deployment.md`:
 - The Lambda package is a ZIP built for Python 3.12 / arm64 via
   `build_n_package_lambda.sh` using uv; production dependencies install
   reproducibly.
-- `upload_watcher_deployment.md` documents configuration (256 MB, 30 s, the three
-  environment variables), the S3 event contract, direct testing, and validation.
+- `upload_watcher_deployment.md` documents all three handlers, their
+  configuration, S3 and scheduled event contracts, IAM wiring, direct testing,
+  status authorization, and retention considerations.
 - New unit tests cover count-short, count-complete, concurrent-completion, and
   non-matching-key cases with AWS clients mocked; existing tests pass.
 
-# Open item flagged
-- Count-based completion assumes the user uploads exactly the declared set. If a
-  file's PUT never succeeds, the count never reaches `expectedFileCount` and the
-  pipeline never starts. Mitigations for a later story: a client finalize call, or
-  a timeout sweeper that fails or notifies stuck `AWAITING_UPLOAD` tickets after
-  their TTL window.
+# Upload deadline handling
+- Submit stores `upload_deadline_at` separately from the ticket TTL and presigned URL expiry.
+- The sweeper reconciles S3 before conditionally setting incomplete tickets to `UPLOAD_EXPIRED` after the upload deadline.
+- Tickets in `STARTING_PIPELINE` are retried by the sweeper after transient Step Functions failures.
+- Expired tickets are not resumed; the client starts a new batch and can query the result through the authenticated status route while the ticket credential remains valid.

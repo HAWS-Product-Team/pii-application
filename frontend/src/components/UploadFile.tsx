@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import folderLogo from "../assets/folder.svg";
-import { createUploadSession, uploadPdf } from "../api";
+import { createUploadSession, getUploadStatus, uploadPdf, type UploadSession } from "../api";
 
 interface UploadFileProps {
     isImporting: boolean;
@@ -21,6 +21,8 @@ export default function UploadFile({
     const [error, setError] = useState("");
     const [status, setStatus] = useState("");
     const [isUploading, setIsUploading] = useState(false);
+    const [uploadSession, setUploadSession] = useState<UploadSession | null>(null);
+    const [isCheckingStatus, setIsCheckingStatus] = useState(false);
 
     const onDrop = useCallback(
         (acceptedFiles: File[], rejections: FileRejection[]) => {
@@ -117,23 +119,29 @@ export default function UploadFile({
                 );
             }
 
-            for (let index = 0; index < session.uploads.length; index++) {
-                const upload = session.uploads[index];
+            setUploadSession(session);
+            const uploads = session.uploads.map((upload) => {
                 const file = selectedFiles.find(
                     (candidate) => candidate.name === upload.filename
                 );
-
                 if (!file) {
-                    throw new Error(
-                        `Could not match the upload URL to ${upload.filename}.`
-                    );
+                    throw new Error(`Could not match the upload URL to ${upload.filename}.`);
                 }
+                return { upload, file };
+            });
 
-                setStatus(
-                    `Uploading statement ${index + 1} of ${session.uploads.length}: ${file.name}`
+            setStatus(`Uploading ${session.uploads.length} statement(s)...`);
+            const results = await Promise.allSettled(
+                uploads.map(({ upload, file }) => uploadPdf(upload.uploadUrl, file))
+            );
+            const failedFiles = results.flatMap((result, index) =>
+                result.status === "rejected" ? [uploads[index].file.name] : []
+            );
+
+            if (failedFiles.length > 0) {
+                throw new Error(
+                    `Could not upload ${failedFiles.join(", ")}. Start a new batch to retry with fresh upload links.`
                 );
-
-                await uploadPdf(upload.uploadUrl, file);
             }
 
             setStatus(
@@ -148,6 +156,41 @@ export default function UploadFile({
             setStatus("");
         } finally {
             setIsUploading(false);
+        }
+    };
+
+    const handleCheckStatus = async () => {
+        if (!uploadSession) return;
+
+        setIsCheckingStatus(true);
+        setError("");
+        try {
+            const uploadStatus = await getUploadStatus(
+                uploadSession.ticketId,
+                uploadSession.secret
+            );
+            if (uploadStatus.jobStatus === "UPLOAD_EXPIRED") {
+                setStatus("");
+                setError(
+                    "This upload batch expired before all files arrived. Start a new batch with the selected PDFs."
+                );
+            } else if (uploadStatus.jobStatus === "AWAITING_UPLOAD") {
+                setStatus("The server is still waiting for uploads. Check again shortly.");
+            } else if (uploadStatus.jobStatus === "STARTING_PIPELINE") {
+                setStatus("All uploads are confirmed. The pipeline is starting.");
+            } else if (uploadStatus.jobStatus === "PROCESSING") {
+                setStatus("All uploads are confirmed. Processing is underway.");
+            } else {
+                setStatus(`Current upload status: ${uploadStatus.jobStatus}.`);
+            }
+        } catch (statusError) {
+            setError(
+                statusError instanceof Error
+                    ? statusError.message
+                    : "Unable to check upload status."
+            );
+        } finally {
+            setIsCheckingStatus(false);
         }
     };
 
@@ -208,6 +251,16 @@ export default function UploadFile({
                         >
                             {isUploading ? "Uploading..." : "Upload Statements"}
                         </button>
+                        {uploadSession && (
+                            <button
+                                type="button"
+                                disabled={isUploading || isCheckingStatus}
+                                onClick={handleCheckStatus}
+                                className="text-[#167d75] underline disabled:opacity-50"
+                            >
+                                {isCheckingStatus ? "Checking status..." : "Check upload status"}
+                            </button>
+                        )}
                     </div>
 
                     <ul className="mt-3 space-y-2">

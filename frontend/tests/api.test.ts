@@ -1,0 +1,79 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getUploadStatus, uploadPdf } from "../src/api";
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
+
+describe("uploadPdf", () => {
+    it("retries transient server errors before succeeding", async () => {
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce({ ok: false, status: 503 })
+            .mockResolvedValueOnce({ ok: true, status: 200 });
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(
+            uploadPdf("https://upload.example/file", new File(["pdf"], "statement.pdf"), {
+                maxAttempts: 3,
+                retryDelayMs: 0,
+            })
+        ).resolves.toBeUndefined();
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not retry a non-retryable client error", async () => {
+        const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403 });
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(
+            uploadPdf("https://upload.example/file", new File(["pdf"], "statement.pdf"), {
+                maxAttempts: 3,
+                retryDelayMs: 0,
+            })
+        ).rejects.toThrow("403");
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops after the configured attempts for network errors", async () => {
+        const fetchMock = vi.fn().mockRejectedValue(new Error("network down"));
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(
+            uploadPdf("https://upload.example/file", new File(["pdf"], "statement.pdf"), {
+                maxAttempts: 2,
+                retryDelayMs: 0,
+            })
+        ).rejects.toThrow("network down");
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("getUploadStatus", () => {
+    it("uses the protected status link and Ticket authorization scheme", async () => {
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    links: [{ rel: "upload-status", href: "pii-report-status" }],
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ jobStatus: "UPLOAD_EXPIRED", uploadDeadlineAt: 2000 }),
+            });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const status = await getUploadStatus("01ARZ3NDEKTSV4RRFFQ69G5FAV", "secret-token");
+
+        expect(status.jobStatus).toBe("UPLOAD_EXPIRED");
+        expect(fetchMock.mock.calls[1][1]).toMatchObject({
+            headers: { Authorization: "Ticket 01ARZ3NDEKTSV4RRFFQ69G5FAV:secret-token" },
+        });
+    });
+});

@@ -60,6 +60,13 @@ This script:
 | `MAX_TOTAL_BYTES` | No | `4294967296` (4 GiB) | Maximum cumulative batch size |
 | `PRESIGNED_EXPIRY_SECONDS` | No | `900` (15 min) | Presigned PUT URL expiration in seconds |
 | `TICKET_TTL_SECONDS` | No | `86400` (24 hr) | Ticket credential TTL in seconds passed to `mint_ticket` |
+| `UPLOAD_DEADLINE_SECONDS` | No | `3600` (1 hr) | Separate upload completion deadline; must be longer than the presigned URL lifetime and shorter than the ticket TTL |
+
+Submit stores `upload_deadline_at` (epoch seconds) with `AWAITING_UPLOAD` and
+`expected_file_count`. This is the completion deadline, not the presigned URL
+expiry or the DynamoDB TTL. The defaults intentionally leave time to retry a
+failed PUT after its URL lifetime while the ticket credential remains usable to
+read the final upload status.
 
 ### Event Contract
 
@@ -195,4 +202,6 @@ aws lambda invoke \
 ## Pipeline Coordination (Submit vs UploadWatcher)
 
 - **Submit**: Only validates the batch, mints the ticket, sets DynamoDB status to `AWAITING_UPLOAD` with `expected_file_count`, and returns presigned PUT URLs. **Submit deliberately does NOT trigger Step Functions.**
-- **UploadWatcher**: Listens to S3 `ObjectCreated` events under `uploads/`. Once the count of uploaded PDFs under `uploads/<ticketId>/` matches `expected_file_count`, UploadWatcher idempotently changes `job_status` from `AWAITING_UPLOAD` to `PROCESSING` and starts Step Functions execution named `<ticketId>` with input `{ "input-s3-uri": "s3://<bucket>/uploads/<ticketId>" }`.
+- **UploadWatcher**: Listens to S3 `ObjectCreated` events under `uploads/`. Once the count of eligible uploaded PDFs under `uploads/<ticketId>/` matches `expected_file_count`, it conditionally changes `job_status` to `STARTING_PIPELINE`, starts Step Functions execution named `<ticketId>`, then conditionally changes the status to `PROCESSING`.
+- **Upload sweeper**: A scheduled reconciliation expires incomplete batches after `upload_deadline_at`, but first checks S3 for all expected PDFs created by the deadline. It also retries tickets in `STARTING_PIPELINE` after transient Step Functions failures.
+- **Upload status**: The authenticated `GET /pii-report-status` route reports the ticket status from the API authorizer context. An `UPLOAD_EXPIRED` response tells the client to start a new batch; expired tickets are not resumed.

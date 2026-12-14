@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import boto3
@@ -27,6 +28,7 @@ DEFAULT_MAX_FILES = 20
 DEFAULT_MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB
 DEFAULT_PRESIGNED_EXPIRY_SECONDS = 900
 DEFAULT_TICKET_TTL_SECONDS = 86_400
+DEFAULT_UPLOAD_DEADLINE_SECONDS = 3_600
 MIN_FILE_SIZE_BYTES = 1024 * 1024  # 1 MB (1,048,576 bytes)
 MAX_FILE_SIZE_BYTES = 15 * 1024 * 1024  # 15 MB (15,728,640 bytes)
 
@@ -240,6 +242,23 @@ def handler(
     except ValueError:
         ticket_ttl_seconds = DEFAULT_TICKET_TTL_SECONDS
 
+    try:
+        upload_deadline_seconds = int(
+            os.environ.get("UPLOAD_DEADLINE_SECONDS", DEFAULT_UPLOAD_DEADLINE_SECONDS)
+        )
+    except ValueError:
+        logger.error("Configuration error: UPLOAD_DEADLINE_SECONDS must be an integer")
+        return error_response(500, "Internal configuration error")
+
+    if upload_deadline_seconds <= presigned_expiry_seconds:
+        logger.error("Configuration error: upload deadline must exceed presigned URL lifetime")
+        return error_response(500, "Internal configuration error")
+    if upload_deadline_seconds >= ticket_ttl_seconds:
+        logger.error("Configuration error: upload deadline must be shorter than ticket lifetime")
+        return error_response(500, "Internal configuration error")
+
+    upload_deadline_at = int(datetime.now(UTC).timestamp()) + upload_deadline_seconds
+
     # 1. Parse request body
     payload, parse_err = parse_event_body(event)
     if parse_err is not None or payload is None:
@@ -276,14 +295,16 @@ def handler(
         dynamodb_client.update_item(
             TableName=table_name,
             Key={"ticket_id": {"S": ticket_id}},
-            UpdateExpression="SET #status = :new_status, #count = :count",
+            UpdateExpression="SET #status = :new_status, #count = :count, #deadline = :deadline",
             ExpressionAttributeNames={
                 "#status": "job_status",
                 "#count": "expected_file_count",
+                "#deadline": "upload_deadline_at",
             },
             ExpressionAttributeValues={
                 ":new_status": {"S": "AWAITING_UPLOAD"},
                 ":count": {"N": str(len(files))},
+                ":deadline": {"N": str(upload_deadline_at)},
             },
             ConditionExpression="attribute_exists(ticket_id)",
         )
