@@ -5,6 +5,11 @@
 UploadWatcher coordinates batch uploads after Submit has created an
 `AWAITING_UPLOAD` ticket and returned presigned URLs:
 
+**Story 2 rollout pending:** The application source uses the five-field start
+input below, but deployed artifact versions and infrastructure wiring have not
+been verified. Do not enable the S3 notification until compatible artifacts and
+the downstream pipeline have been verified together.
+
 ```text
 Submit ──► presigned S3 PUTs ──► UploadWatcher ──► Step Functions
                     │
@@ -55,6 +60,7 @@ Configure the environment variables each handler actually uses:
 |---|---|---|
 | `TICKETS_TABLE_NAME` | All three | DynamoDB table containing ticket and upload state |
 | `UPLOADS_BUCKET_NAME` | Watcher and sweeper | Bucket receiving presigned PDF uploads |
+| `OUTPUT_BUCKET_NAME` | Watcher and sweeper (Story 2 artifact) | Bucket for the final PII report |
 | `STATE_MACHINE_ARN` | Watcher and sweeper | ARN of the Standard Step Functions state machine |
 
 Submit separately configures `PRESIGNED_EXPIRY_SECONDS=900`,
@@ -78,11 +84,23 @@ deadline count toward completion.
 
 When all expected PDFs are present, DynamoDB conditionally changes
 `AWAITING_UPLOAD` to `STARTING_PIPELINE`. It then starts the Standard state
-machine with the ticket ID as the execution name and input:
+machine with the ticket ID as the execution name. The required Story 2 input
+for both the watcher and sweeper is:
 
 ```json
-{"input-s3-uri":"s3://<uploads-bucket>/uploads/<ticketId>"}
+{
+  "uploads": "s3://<uploads-bucket>/uploads/<ticketId>/",
+  "ticket": "<ticketId>",
+  "inputCsv": "s3://<uploads-bucket>/<ticketId>/purchase_data.csv",
+  "classifiedCsv": "s3://<uploads-bucket>/<ticketId>/classified.csv",
+  "piiReportJson": "s3://<output-bucket>/<ticketId>/pii-report.json"
+}
 ```
+
+The trailing slash on `uploads` is required. The execution name does not
+populate `ticket`. Both handlers reject missing bucket configuration, and the
+watcher ignores unexpected event buckets and invalid or non-matching decoded
+keys. Older artifacts send the incompatible single-field `input-s3-uri` input.
 
 After Step Functions accepts the start, the handler conditionally changes the
 ticket to `PROCESSING`. `ExecutionAlreadyExists` is treated as accepted, so a
@@ -109,7 +127,7 @@ The conditional status updates ensure expiry cannot overwrite a concurrent
 transition to `STARTING_PIPELINE`, and the processing transition cannot
 overwrite a later status.
 
-  ### Authenticated upload status
+### Authenticated upload status
 
 Deploy `upload_watcher.status_handler.handler` as the protected `GET
 /pii-report-status` integration. The API Gateway custom authorizer must supply
@@ -140,6 +158,70 @@ frontend origin.
 
 The infrastructure and API Gateway route are managed outside this repository;
 deploy them before relying on expiry status or automated sweeping.
+
+For Story 2, the infrastructure owner must pass
+`module.datapipeline.output_bucket_name` to the upload-watcher module as a new
+`output_bucket_name` input and set `OUTPUT_BUCKET_NAME` for both watcher and
+sweeper, retaining `UPLOADS_BUCKET_NAME` as the input bucket. Deploy the same
+compatible application artifact to both handlers. Keep the existing S3
+notification Terraform precondition in place until the start contract and all
+downstream paths are reconciled and verified end to end; do not bypass it to
+enable notifications.
+
+The separate [infrastructure repository](https://github.com/HAWS-Product-Team/pii-infrastructure)
+source at commit `8e71638a871a4473ceb8b9f69e47d459f0997b9e` has no
+upload-watcher module in its tree. Its `Infrastructure/modules/datapipeline/step_functions.tf`
+maps `$.uploads` to both normalizer URIs and to the merge input, and maps
+`$.inputCsv` to the merge output. The merge implementation in this repository
+expects CSV input with a numeric ticket in the first key segment, not the
+`uploads/<ticketId>/` PDF prefix. These source observations do not establish
+what is deployed or prove the pipeline works. Reconcile the deployed state
+machine mappings, PDF-to-CSV intermediate paths, classifier and report
+destinations and all artifact versions before enabling notifications. Bucket
+configuration alone does not create any CSV or report.
+
+### Coordinated cutover and recovery
+
+1. Deploy Submit's deadline attribute first. Arrange a maintenance window: stop
+   new old-contract starts from both S3 notifications and the sweeper, including
+   queued/in-flight invocations, without discarding upload events. Reconcile
+   uploads after the window.
+2. With automatic start sources paused, selectively retry only existing
+   `STARTING_PIPELINE` tickets using the old artifact and unchanged bucket
+   configuration. Repeatedly inspect the table
+   until no such rows or in-flight old starts remain; investigate ambiguous starts
+   against execution history and input. `ExecutionAlreadyExists` alone does not
+   prove an execution used the new payload.
+3. Coordinate compatible state machine and watcher/sweeper artifact versions,
+   configure both bucket names, and keep both start sources stopped while
+   versions are mixed. Never retry a pending start with a changed payload or
+   bucket configuration. If the drain or deployment fails, keep starts paused;
+   restore the matching old versions and configuration only after inspecting
+   execution history and resolving any new-contract pending starts separately.
+4. With the notification precondition retained, the owner validates in dev using
+   controlled invocations. Verify exact inputs from each handler, encoded and
+   invalid keys, unexpected buckets, missing bucket configuration, retries,
+   complete and incomplete batches at the deadline, and a start interrupted
+   across deployment. Confirm paginated PDF counting excludes post-deadline
+   objects; complete batches start before expiry, and legacy rows without a
+   deadline are not automatically expired.
+5. Record the evidence below, obtain the owner's approval, then enable event and
+   scheduled processing through the infrastructure's normal gated deployment.
+   Reconcile uploads accumulated during the pause and monitor executions and
+   `STARTING_PIPELINE` rows. If validation fails, leave starts paused and
+   investigate; do not change payloads on pending retries.
+
+### Dev verification evidence — pending owner deployment
+
+- Environment, date, operator and infrastructure revision: **pending**.
+- Deployed state machine definition/version and watcher, sweeper, normalizer,
+  merge, classifier and calculator artifact versions: **pending**.
+- Ticket/execution name and exact five-field execution input for each handler:
+  **pending** (use non-sensitive test data).
+- PDF-to-CSV intermediate outputs, merged and classified CSV locations, and
+  final PII report location and contents: **pending**.
+- Deadline, invalid-event, missing-configuration and cross-deployment retry
+  results, including the verified old-contract drain: **pending**.
 
 ## Direct Testing
 
@@ -190,6 +272,7 @@ or shared test fixtures.
 - Ticket credentials remain valid until `expires_at` (24 hours by default), so
   users can read `UPLOAD_EXPIRED` after the upload deadline. Once the credential
   itself expires, the authorizer correctly denies status access.
-- Deploy Submit with the deadline attribute first, then watcher and sweeper,
-  then wire the protected status route and API-root link. Existing rows without
-  the attribute are intentionally not auto-expired.
+- Deploy Submit with the deadline attribute first and follow the coordinated
+  cutover above before enabling watcher and sweeper starts. Wire the protected
+  status route and API-root link; existing rows without the attribute are
+  intentionally not auto-expired.

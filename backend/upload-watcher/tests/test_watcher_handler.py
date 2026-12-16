@@ -1,13 +1,16 @@
+import json
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 from urllib.parse import quote
 
+import pytest
 from botocore.exceptions import ClientError
 
 from upload_watcher.lambda_handler import handler
 
 TICKET_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 BUCKET = "uploads-test"
+OUTPUT_BUCKET = "output-test"
 TABLE = "tickets-test"
 STATE_MACHINE_ARN = "arn:aws:states:us-east-1:123456789012:stateMachine:pipeline"
 
@@ -58,7 +61,18 @@ def make_event(key=None):
 def configure(monkeypatch):
     monkeypatch.setenv("TICKETS_TABLE_NAME", TABLE)
     monkeypatch.setenv("UPLOADS_BUCKET_NAME", BUCKET)
+    monkeypatch.setenv("OUTPUT_BUCKET_NAME", OUTPUT_BUCKET)
     monkeypatch.setenv("STATE_MACHINE_ARN", STATE_MACHINE_ARN)
+
+
+def expected_input():
+    return {
+        "uploads": f"s3://{BUCKET}/uploads/{TICKET_ID}/",
+        "ticket": TICKET_ID,
+        "inputCsv": f"s3://{BUCKET}/{TICKET_ID}/purchase_data.csv",
+        "classifiedCsv": f"s3://{BUCKET}/{TICKET_ID}/classified.csv",
+        "piiReportJson": f"s3://{OUTPUT_BUCKET}/{TICKET_ID}/pii-report.json",
+    }
 
 
 def test_starts_once_when_paginated_pdf_count_is_complete(monkeypatch):
@@ -92,7 +106,7 @@ def test_starts_once_when_paginated_pdf_count_is_complete(monkeypatch):
     start_call = stepfunctions.start_execution.call_args.kwargs
     assert start_call["stateMachineArn"] == STATE_MACHINE_ARN
     assert start_call["name"] == TICKET_ID
-    assert start_call["input"] == '{"input-s3-uri": "s3://uploads-test/uploads/' + TICKET_ID + '"}'
+    assert json.loads(start_call["input"]) == expected_input()
 
 
 def test_count_short_does_not_change_ticket_or_start_pipeline(monkeypatch):
@@ -209,3 +223,40 @@ def test_nonmatching_key_is_ignored(monkeypatch):
     assert result["processed"] == 0
     ddb.get_item.assert_not_called()
     stepfunctions.start_execution.assert_not_called()
+
+
+@pytest.mark.parametrize("key", [
+    "uploads/", "uploads/ticket/", "uploads//file.pdf", "uploads/ticket",
+    "uploads/bad%20ticket/file.pdf", "uploads/ticket%2F/file.pdf",
+    "uploads/ticket/file%ZZ.pdf", "uploads/ticket/%FF.pdf",
+])
+def test_invalid_keys_are_ignored(monkeypatch, key):
+    configure(monkeypatch)
+    ddb = MagicMock()
+    assert handler(make_event(key), dynamodb_client=ddb) == {"processed": 0}
+    ddb.get_item.assert_not_called()
+
+
+def test_encoded_key_and_unexpected_bucket(monkeypatch):
+    configure(monkeypatch)
+    ddb = MagicMock()
+    ddb.get_item.return_value = {"Item": make_ticket(expected_count=1)}
+    event = make_event(quote(f"uploads/{TICKET_ID}/a statement.pdf", safe=""))
+    unexpected = make_event()
+    unexpected["Records"][0]["s3"]["bucket"]["name"] = "unexpected"
+    event["Records"] += unexpected["Records"]
+    stepfunctions = MagicMock()
+    assert handler(event, dynamodb_client=ddb, s3_client=make_s3(object_page("file.pdf")),
+                   stepfunctions_client=stepfunctions, now=datetime.fromtimestamp(1000, UTC)) == {"processed": 1}
+    assert ddb.get_item.call_count == 1
+    assert json.loads(stepfunctions.start_execution.call_args.kwargs["input"]) == expected_input()
+
+
+@pytest.mark.parametrize("variable", ["UPLOADS_BUCKET_NAME", "OUTPUT_BUCKET_NAME"])
+def test_missing_bucket_configuration_fails_before_updates(monkeypatch, variable):
+    configure(monkeypatch)
+    monkeypatch.delenv(variable)
+    ddb = MagicMock()
+    with pytest.raises(RuntimeError, match=variable):
+        handler(make_event(), dynamodb_client=ddb)
+    ddb.get_item.assert_not_called()

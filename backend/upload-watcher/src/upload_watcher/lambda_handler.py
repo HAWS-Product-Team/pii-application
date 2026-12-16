@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote_plus
@@ -16,11 +17,21 @@ logger = logging.getLogger(__name__)
 
 
 def _ticket_id_from_key(encoded_key: str) -> str | None:
-    key = unquote_plus(encoded_key)
+    if re.search(r"%(?![0-9a-fA-F]{2})", encoded_key):
+        return None
+    try:
+        key = unquote_plus(encoded_key, errors="strict")
+    except UnicodeDecodeError:
+        return None
     if not key.startswith("uploads/"):
         return None
     prefix, separator, remaining = key[len("uploads/") :].partition("/")
-    if not separator or not prefix or not remaining:
+    if (
+        not separator
+        or not re.fullmatch(r"[A-Za-z0-9_-]+", prefix)
+        or not remaining
+        or remaining.startswith("/")
+    ):
         return None
     return prefix
 
@@ -53,9 +64,13 @@ def handler(
 
     table_name = os.environ.get("TICKETS_TABLE_NAME")
     bucket_name = os.environ.get("UPLOADS_BUCKET_NAME")
+    output_bucket_name = os.environ.get("OUTPUT_BUCKET_NAME")
     state_machine_arn = os.environ.get("STATE_MACHINE_ARN")
-    if not table_name or not bucket_name or not state_machine_arn:
-        raise RuntimeError("TICKETS_TABLE_NAME, UPLOADS_BUCKET_NAME, and STATE_MACHINE_ARN are required")
+    if not table_name or not bucket_name or not output_bucket_name or not state_machine_arn:
+        raise RuntimeError(
+            "TICKETS_TABLE_NAME, UPLOADS_BUCKET_NAME, OUTPUT_BUCKET_NAME, "
+            "and STATE_MACHINE_ARN are required"
+        )
 
     dynamodb_client = dynamodb_client or boto3.client("dynamodb")
     s3_client = s3_client or boto3.client("s3")
@@ -76,6 +91,7 @@ def handler(
             item=item,
             table_name=table_name,
             bucket_name=bucket_name,
+            output_bucket_name=output_bucket_name,
             state_machine_arn=state_machine_arn,
             dynamodb_client=dynamodb_client,
             s3_client=s3_client,

@@ -131,6 +131,7 @@ def _mark_expired(
 def _start_execution(
     ticket_id: str,
     bucket_name: str,
+    output_bucket_name: str,
     state_machine_arn: str,
     stepfunctions_client: Any,
 ) -> None:
@@ -139,7 +140,13 @@ def _start_execution(
             stateMachineArn=state_machine_arn,
             name=ticket_id,
             input=json.dumps(
-                {"input-s3-uri": f"s3://{bucket_name}/uploads/{ticket_id}"}
+                {
+                    "uploads": f"s3://{bucket_name}/uploads/{ticket_id}/",
+                    "ticket": ticket_id,
+                    "inputCsv": f"s3://{bucket_name}/{ticket_id}/purchase_data.csv",
+                    "classifiedCsv": f"s3://{bucket_name}/{ticket_id}/classified.csv",
+                    "piiReportJson": f"s3://{output_bucket_name}/{ticket_id}/pii-report.json",
+                }
             ),
         )
     except ClientError as error:
@@ -150,12 +157,15 @@ def _start_execution(
 def _launch_pipeline(
     ticket_id: str,
     bucket_name: str,
+    output_bucket_name: str,
     state_machine_arn: str,
     dynamodb_client: Any,
     stepfunctions_client: Any,
     table_name: str,
 ) -> bool:
-    _start_execution(ticket_id, bucket_name, state_machine_arn, stepfunctions_client)
+    _start_execution(
+        ticket_id, bucket_name, output_bucket_name, state_machine_arn, stepfunctions_client
+    )
     _mark_processing(dynamodb_client, table_name, ticket_id)
     return True
 
@@ -165,6 +175,7 @@ def reconcile_ticket(
     item: dict[str, Any],
     table_name: str,
     bucket_name: str,
+    output_bucket_name: str,
     state_machine_arn: str,
     dynamodb_client: Any,
     s3_client: Any,
@@ -178,6 +189,7 @@ def reconcile_ticket(
         _launch_pipeline(
             ticket_id,
             bucket_name,
+            output_bucket_name,
             state_machine_arn,
             dynamodb_client,
             stepfunctions_client,
@@ -202,6 +214,7 @@ def reconcile_ticket(
         _launch_pipeline(
             ticket_id,
             bucket_name,
+            output_bucket_name,
             state_machine_arn,
             dynamodb_client,
             stepfunctions_client,
