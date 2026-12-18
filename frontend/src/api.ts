@@ -1,5 +1,18 @@
 const API_ROOT = "https://5m782q7f45.execute-api.us-east-1.amazonaws.com/dev/";
 
+function resolveApiLink(href: string): string {
+    const root = new URL(API_ROOT);
+    if (href.startsWith("//") || href.includes("\\") || /%2f|%5c/i.test(href)) {
+        throw new Error("The API provided an untrusted link.");
+    }
+    const destination = new URL(href.startsWith("/") ? href.slice(1) : href, root);
+    if (destination.protocol !== "https:" || destination.origin !== root.origin ||
+        destination.username || destination.password || !destination.pathname.startsWith(root.pathname)) {
+        throw new Error("The API provided an untrusted link.");
+    }
+    return destination.toString();
+}
+
 interface ApiLink {
     href: string;
     rel: string;
@@ -73,10 +86,7 @@ export async function getUploadEndpoint(): Promise<string> {
         throw new Error("The API root did not provide an upload link.");
     }
 
-    return new URL(
-    uploadLink.href.replace(/^\/+/, ""),
-    API_ROOT
-).toString();
+    return resolveApiLink(uploadLink.href);
 }
 
 export async function createUploadSession(
@@ -107,8 +117,9 @@ export async function getUploadStatus(
         throw new Error("The API root did not provide an upload status link.");
     }
 
-    const endpoint = new URL(statusLink.href.replace(/^\/+/, ""), API_ROOT).toString();
+    const endpoint = resolveApiLink(statusLink.href);
     const response = await fetch(endpoint, {
+        redirect: "error",
         headers: {
             Authorization: `Ticket ${ticketId}:${secret}`,
         },

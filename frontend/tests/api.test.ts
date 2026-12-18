@@ -54,6 +54,22 @@ describe("uploadPdf", () => {
 });
 
 describe("getUploadStatus", () => {
+    it.each([
+        "https://attacker.example/status",
+        "//attacker.example/status",
+        "../outside",
+        "https://5m782q7f45.execute-api.us-east-1.amazonaws.com/other/status",
+    ])("rejects an untrusted status link %s without sending credentials", async (href) => {
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({ links: [{ rel: "upload-status", href }] }),
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(getUploadStatus("ticket", "secret")).rejects.toThrow();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
     it("uses the protected status link and Ticket authorization scheme", async () => {
         const fetchMock = vi
             .fn()
@@ -74,6 +90,7 @@ describe("getUploadStatus", () => {
         expect(status.jobStatus).toBe("UPLOAD_EXPIRED");
         expect(fetchMock.mock.calls[1][1]).toMatchObject({
             headers: { Authorization: "Ticket 01ARZ3NDEKTSV4RRFFQ69G5FAV:secret-token" },
+            redirect: "error",
         });
     });
 });
