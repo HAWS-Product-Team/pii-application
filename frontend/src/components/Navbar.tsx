@@ -1,24 +1,40 @@
-import { Link, useLocation } from 'react-router-dom';
 
-export default function Navbar() {
-    const { pathname } = useLocation();
+import { Link, useLocation } from 'react-router-dom'
+import type { ApiLink } from '../api'
 
-    const links = [
-        { to: '/', label: 'Home'},
-        { to: '/upload', label: 'Upload'},
-        { to: '/dashboard', label: 'Dashboard' },
-        { to: '/insights', label: 'Insights' },
-    ];
+interface NavbarProps {
+    links: ApiLink[]
+}
+
+const routeMap: Record<string, string> = {
+    home: '/',
+    upload: '/upload',
+}
+
+export default function Navbar({ links }: NavbarProps) {
+    const { pathname } = useLocation()
+
+    const navigationLinks = links.filter(
+        (link) => routeMap[link.rel] !== undefined
+    )
 
     return (
         <nav className="bg-[#33B4A8] w-screen px-6 py-3">
             <div className="flex items-center justify-center">
                 <div className="flex items-center space-x-6">
-                    {links.map(({ to, label }) => {
-                        const isActive = pathname === to;
+                    {navigationLinks.map((link) => {
+                        const to = routeMap[link.rel]
+
+                        const label =
+                            link.label ??
+                            link.rel.charAt(0).toUpperCase() +
+                            link.rel.slice(1)
+
+                        const isActive = pathname === to
+
                         return (
                             <Link
-                                key={to}
+                                key={link.rel}
                                 to={to}
                                 className={`text-sm font-mono transition-colors ${
                                     isActive
@@ -28,10 +44,10 @@ export default function Navbar() {
                             >
                                 {label}
                             </Link>
-                        );
+                        )
                     })}
                 </div>
             </div>
         </nav>
-    );
+    )
 }

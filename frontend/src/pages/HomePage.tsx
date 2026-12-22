@@ -1,47 +1,45 @@
-import { useEffect, useState } from 'react'
+
 import { Link } from 'react-router-dom'
+
 import ComparisonCard from '../components/ComparisonCard'
 import HighestInflationCard from '../components/HighestInflationCard'
-import { getWelcomeMessage } from '../api'
 
-export default function Homepage() {
-    const [welcomeMessage, setWelcomeMessage] = useState('')
-    const [apiError, setApiError] = useState('')
+import type { HomepageData } from '../api'
 
-    useEffect(() => {
-        getWelcomeMessage()
-            .then(setWelcomeMessage)
-            .catch((error: unknown) => {
-                console.error('Failed to load welcome message:', error)
-                setApiError('Welcome message could not be loaded.')
-            })
-    }, [])
+interface HomePageProps {
+    homepage?: HomepageData
+    welcomeMessage?: string
+}
+
+export default function Homepage({
+    homepage,
+    welcomeMessage
+}: HomePageProps) {
+
+    const title = homepage?.title ?? 'Track Your Inflation, Not Theirs'
+    const description = homepage?.description ?? welcomeMessage
+    const calculateLabel = homepage?.calculateLabel ?? 'Calculate'
 
     return (
         <div className="w-screen mx-auto py-10 text-center">
+
             <h1 className="text-4xl">
-                Track Your Inflation,<br /> Not Theirs
+                {title}
             </h1>
 
             <div className="max-w-2xl mx-auto px-4">
-                {welcomeMessage && (
+                {description && (
                     <p className="py-3" role="status">
-                        {welcomeMessage}
-                    </p>
-                )}
-
-                {apiError && (
-                    <p className="py-3 text-red-600" role="alert">
-                        {apiError}
+                        {description}
                     </p>
                 )}
             </div>
 
             <Link
-                to={"/upload"}
+                to="/upload"
                 className="bg-[#33B4A8] rounded-full text-white px-10 py-1"
             >
-                Calculate
+                {calculateLabel}
             </Link>
 
             <div className="px-4">
@@ -50,6 +48,7 @@ export default function Homepage() {
                     <HighestInflationCard />
                 </div>
             </div>
+
         </div>
     )
 }
