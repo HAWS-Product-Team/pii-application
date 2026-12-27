@@ -74,23 +74,99 @@ SAMPLE_CSV_1 = SAMPLE_HEADER + "2026-01-01,Widget A,1,10.00,10.00\n"
 SAMPLE_CSV_2 = SAMPLE_HEADER + "2026-01-02,Widget B,2,5.00,10.00\n"
 
 
+TICKET = "01MAJMY94FN2ZAE814HVKTQZ7V"
+
+
+def test_story3_step_functions_event():
+    key = f"uploads/{TICKET}/one.csv"
+    client = _create_mock_s3(csv_contents={key: SAMPLE_CSV_1})
+    event = {
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://input-bucket/uploads/{TICKET}/",
+        "output-s3-uri": "s3://output-bucket/results/merged.csv",
+        "extra": "ignored",
+    }
+    assert handler(event, s3_client=client) == {
+        "ticket": TICKET,
+        "status": "SUCCEEDED",
+        "output-s3-uri": event["output-s3-uri"],
+    }
+    client.get_paginator.return_value.paginate.assert_called_once_with(
+        Bucket="input-bucket", Prefix=f"uploads/{TICKET}/"
+    )
+    assert ("output-bucket", "results/merged.csv") in client.uploaded_files
+
+
+@pytest.mark.parametrize(
+    "ticket",
+    [
+        None, "", 123, "123456789", "01MAJMY94FN2ZAE814HVKTQZ7I",
+        "81MAJMY94FN2ZAE814HVKTQZ7V", "01majmy94fn2zae814hvktqz7v",
+    ],
+)
+def test_story3_invalid_ticket(ticket):
+    client = MagicMock()
+    event = {
+        "input-s3-uri": f"s3://bucket/uploads/{TICKET}/",
+        "output-s3-uri": "s3://bucket/out.csv",
+    }
+    if ticket is not None:
+        event["ticket"] = ticket
+    with pytest.raises(MergeError, match="ticket"):
+        handler(event, s3_client=client)
+    client.get_paginator.assert_not_called()
+
+
+@pytest.mark.parametrize("uri", [
+    f"s3://bucket/uploads/{TICKET}",
+    f"s3://bucket/uploads/{TICKET}/nested/",
+    "s3://bucket/uploads/01MAJMY94FN2ZAE814HVKTQZ7W/",
+    f"s3://bucket//uploads/{TICKET}/",
+    f"s3://bucket/uploads/{TICKET}/?x=1",
+    f"s3://bucket/uploads/{TICKET}/#fragment",
+    f"s3://bucket/uploads/{TICKET}/\n",
+    f"s3://bucket/uploads/{TICKET}/%2e",
+    "s3://bucket/123456789/upload/",
+    f"s3://user@bucket/uploads/{TICKET}/",
+])
+def test_story3_invalid_input_uri(uri):
+    client = MagicMock()
+    with pytest.raises(MergeError, match="input-s3-uri"):
+        handler(
+            {"ticket": TICKET, "input-s3-uri": uri, "output-s3-uri": "s3://bucket/out.csv"},
+            s3_client=client,
+        )
+    client.get_paginator.assert_not_called()
+
+
+def test_story3_legacy_event_without_ticket():
+    client = MagicMock()
+    with pytest.raises(MergeError, match="ticket"):
+        handler(
+            {"input-s3-uri": "s3://bucket/123456789/upload/", "output-s3-uri": "s3://bucket/out.csv"},
+            s3_client=client,
+        )
+    client.get_paginator.assert_not_called()
+
+
 # 1. Valid event -> success response with correct ticket, status, output-s3-uri.
 def test_valid_event_success():
     csv_data = {
-        "123456789/upload/file1.csv": SAMPLE_CSV_1,
-        "123456789/upload/file2.csv": SAMPLE_CSV_2,
+        f"uploads/{TICKET}/file1.csv": SAMPLE_CSV_1,
+        f"uploads/{TICKET}/file2.csv": SAMPLE_CSV_2,
     }
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     event = {
-        "input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://pii-data-pipeline-input-dev/uploads/{TICKET}/",
         "output-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/purchase_data.csv",
     }
 
     result = handler(event, context=None, s3_client=s3_mock)
 
     assert result == {
-        "ticket": "123456789",
+        "ticket": TICKET,
         "status": "SUCCEEDED",
         "output-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/purchase_data.csv",
     }
@@ -132,6 +208,7 @@ def test_event_missing_output_s3_uri():
 )
 def test_malformed_input_s3_uri(bad_input_uri):
     event = {
+        "ticket": TICKET,
         "input-s3-uri": bad_input_uri,
         "output-s3-uri": "s3://bucket/1234/purchase_data.csv",
     }
@@ -151,14 +228,15 @@ def test_malformed_input_s3_uri(bad_input_uri):
 )
 def test_malformed_output_s3_uri(bad_output_uri):
     event = {
-        "input-s3-uri": "s3://bucket/1234/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://bucket/uploads/{TICKET}/",
         "output-s3-uri": bad_output_uri,
     }
     with pytest.raises(MergeError):
         handler(event, s3_client=MagicMock())
 
 
-# 5. Missing/invalid ticket (s3://bucket/, s3://bucket/upload, non-numeric) -> MergeError.
+# 5. Legacy ticket paths are rejected.
 @pytest.mark.parametrize(
     "invalid_ticket_uri",
     [
@@ -170,27 +248,29 @@ def test_malformed_output_s3_uri(bad_output_uri):
 )
 def test_invalid_ticket_number(invalid_ticket_uri):
     event = {
+        "ticket": TICKET,
         "input-s3-uri": invalid_ticket_uri,
         "output-s3-uri": "s3://bucket/purchase_data.csv",
     }
-    with pytest.raises(MergeError, match="must be numeric"):
+    with pytest.raises(MergeError, match="input-s3-uri"):
         handler(event, s3_client=MagicMock())
 
 
-# 6. Trailing-slash URI accepted and handled identically.
+# 6. The required trailing slash is accepted.
 def test_trailing_slash_uri_accepted():
     csv_data = {
-        "998877/upload/item1.csv": SAMPLE_CSV_1,
+        f"uploads/{TICKET}/item1.csv": SAMPLE_CSV_1,
     }
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     event = {
-        "input-s3-uri": "s3://pii-bucket/998877/upload/",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://pii-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://pii-bucket/998877/purchase_data.csv",
     }
 
     result = handler(event, s3_client=s3_mock)
-    assert result["ticket"] == "998877"
+    assert result["ticket"] == TICKET
     assert result["status"] == "SUCCEEDED"
     assert result["output-s3-uri"] == "s3://pii-bucket/998877/purchase_data.csv"
 
@@ -198,13 +278,14 @@ def test_trailing_slash_uri_accepted():
 # 7. CSVs are listed and downloaded from S3; conversion invoked over the directory.
 def test_csvs_listed_and_downloaded():
     csv_data = {
-        "12345/upload/a.csv": SAMPLE_CSV_1,
-        "12345/upload/b.csv": SAMPLE_CSV_2,
+        f"uploads/{TICKET}/a.csv": SAMPLE_CSV_1,
+        f"uploads/{TICKET}/b.csv": SAMPLE_CSV_2,
     }
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     event = {
-        "input-s3-uri": "s3://test-bucket/12345/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/12345/merged.csv",
     }
 
@@ -219,11 +300,12 @@ def test_csvs_listed_and_downloaded():
 
 # 8. Output CSV uploaded to the correct key (output-s3-uri).
 def test_output_csv_uploaded_to_correct_key():
-    csv_data = {"456/in/a.csv": SAMPLE_CSV_1}
+    csv_data = {f"uploads/{TICKET}/a.csv": SAMPLE_CSV_1}
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     event = {
-        "input-s3-uri": "s3://data-bucket/456/in",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://data-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://target-bucket/456/final/purchase_data.csv",
     }
 
@@ -237,33 +319,131 @@ def test_output_csv_uploaded_to_correct_key():
 
 
 # 9. No CSVs at the prefix -> MergeError.
-def test_no_csvs_at_prefix_raises_error():
+def test_no_csvs_at_prefix_raises_error(monkeypatch):
+    monkeypatch.setenv("TICKET_TABLE_NAME", "tickets")
     # Only non-CSV files in bucket
     custom_contents = [
-        {"Key": "1234/upload/file.pdf", "Size": 1024},
-        {"Key": "1234/upload/notes.txt", "Size": 512},
+        {"Key": f"uploads/{TICKET}/file.pdf", "Size": 1024},
+        {"Key": f"uploads/{TICKET}/notes.txt", "Size": 512},
     ]
     s3_mock = _create_mock_s3(custom_contents=custom_contents)
 
     event = {
-        "input-s3-uri": "s3://test-bucket/1234/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/1234/merged.csv",
     }
 
     with pytest.raises(MergeError, match="No CSVs found at input path"):
-        handler(event, s3_client=s3_mock)
+        handler(event, s3_client=s3_mock, dynamodb_client=MagicMock())
+
+
+def test_no_csv_updates_existing_ticket_and_fails(monkeypatch):
+    from merge.lambda_handler import NoValidInputsError
+
+    monkeypatch.setenv("TICKET_TABLE_NAME", "tickets")
+    s3 = _create_mock_s3()
+    dynamodb = MagicMock()
+    event = {"ticket": TICKET, "input-s3-uri": f"s3://bucket/uploads/{TICKET}/",
+             "output-s3-uri": "s3://bucket/out.csv"}
+    with pytest.raises(NoValidInputsError, match="No CSVs found"):
+        handler(event, s3_client=s3, dynamodb_client=dynamodb)
+    dynamodb.update_item.assert_called_once_with(
+        TableName="tickets",
+        Key={"ticket_id": {"S": TICKET}},
+        UpdateExpression="SET #status = :failed",
+        ConditionExpression="attribute_exists(#ticket) AND #status IN (:starting, :processing, :failed)",
+        ExpressionAttributeNames={"#ticket": "ticket_id", "#status": "job_status"},
+        ExpressionAttributeValues={
+            ":starting": {"S": "STARTING_PIPELINE"},
+            ":processing": {"S": "PROCESSING"},
+            ":failed": {"S": "FAILED_NO_VALID_INPUTS"},
+        },
+    )
+    s3.download_file.assert_not_called()
+    s3.upload_file.assert_not_called()
+
+
+@pytest.mark.parametrize("table", [None, "", "  "])
+def test_no_csv_requires_table_configuration(monkeypatch, table):
+    if table is None:
+        monkeypatch.delenv("TICKET_TABLE_NAME", raising=False)
+    else:
+        monkeypatch.setenv("TICKET_TABLE_NAME", table)
+    dynamodb = MagicMock()
+    event = {"ticket": TICKET, "input-s3-uri": f"s3://bucket/uploads/{TICKET}/",
+             "output-s3-uri": "s3://bucket/out.csv"}
+    with pytest.raises(MergeError, match="TICKET_TABLE_NAME"):
+        handler(event, s3_client=_create_mock_s3(), dynamodb_client=dynamodb)
+    dynamodb.update_item.assert_not_called()
+
+
+@pytest.mark.parametrize("code", ["ConditionalCheckFailedException", "AccessDeniedException"])
+def test_no_csv_propagates_status_write_errors(monkeypatch, code):
+    from botocore.exceptions import ClientError
+
+    monkeypatch.setenv("TICKET_TABLE_NAME", "tickets")
+    error = ClientError({"Error": {"Code": code, "Message": "failure"}}, "UpdateItem")
+    dynamodb = MagicMock()
+    dynamodb.update_item.side_effect = error
+    s3 = _create_mock_s3()
+    event = {"ticket": TICKET, "input-s3-uri": f"s3://bucket/uploads/{TICKET}/",
+             "output-s3-uri": "s3://bucket/out.csv"}
+    with pytest.raises(ClientError) as caught:
+        handler(event, s3_client=s3, dynamodb_client=dynamodb)
+    assert caught.value is error
+    s3.upload_file.assert_not_called()
+
+
+def test_no_csv_uses_default_dynamodb_client(monkeypatch):
+    from merge import lambda_handler
+
+    monkeypatch.setenv("TICKET_TABLE_NAME", "tickets")
+    dynamodb = MagicMock()
+    factory = MagicMock(return_value=dynamodb)
+    monkeypatch.setattr(lambda_handler, "get_dynamodb_client", factory)
+    event = {"ticket": TICKET, "input-s3-uri": f"s3://bucket/uploads/{TICKET}/",
+             "output-s3-uri": "s3://bucket/out.csv"}
+    with pytest.raises(lambda_handler.NoValidInputsError):
+        handler(event, s3_client=_create_mock_s3())
+    factory.assert_called_once_with()
+    dynamodb.update_item.assert_called_once()
+
+
+def test_no_csv_propagates_client_initialization_error(monkeypatch):
+    from merge import lambda_handler
+
+    monkeypatch.setenv("TICKET_TABLE_NAME", "tickets")
+    error = RuntimeError("credentials unavailable")
+    monkeypatch.setattr(lambda_handler, "get_dynamodb_client", MagicMock(side_effect=error))
+    event = {"ticket": TICKET, "input-s3-uri": f"s3://bucket/uploads/{TICKET}/",
+             "output-s3-uri": "s3://bucket/out.csv"}
+    with pytest.raises(RuntimeError) as caught:
+        handler(event, s3_client=_create_mock_s3())
+    assert caught.value is error
+
+
+def test_csv_success_does_not_update_status(monkeypatch):
+    monkeypatch.delenv("TICKET_TABLE_NAME", raising=False)
+    dynamodb = MagicMock()
+    s3 = _create_mock_s3(csv_contents={f"uploads/{TICKET}/one.csv": SAMPLE_CSV_1})
+    event = {"ticket": TICKET, "input-s3-uri": f"s3://bucket/uploads/{TICKET}/",
+             "output-s3-uri": "s3://bucket/out.csv"}
+    assert handler(event, s3_client=s3, dynamodb_client=dynamodb)["status"] == "SUCCEEDED"
+    dynamodb.update_item.assert_not_called()
 
 
 # 10. Total input size exceeds the /tmp budget -> MergeError (raised before any download).
 def test_input_size_exceeds_budget_raised_before_download():
     custom_contents = [
-        {"Key": "1234/upload/big1.csv", "Size": 3 * 1024 * 1024 * 1024},
-        {"Key": "1234/upload/big2.csv", "Size": 2 * 1024 * 1024 * 1024},
+        {"Key": f"uploads/{TICKET}/big1.csv", "Size": 3 * 1024 * 1024 * 1024},
+        {"Key": f"uploads/{TICKET}/big2.csv", "Size": 2 * 1024 * 1024 * 1024},
     ]
     s3_mock = _create_mock_s3(custom_contents=custom_contents)
 
     event = {
-        "input-s3-uri": "s3://test-bucket/1234/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/1234/merged.csv",
     }
 
@@ -279,7 +459,8 @@ def test_s3_read_failure_on_list():
     s3_mock = _create_mock_s3(list_error=RuntimeError("Access Denied"))
 
     event = {
-        "input-s3-uri": "s3://test-bucket/1234/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/1234/merged.csv",
     }
 
@@ -288,13 +469,14 @@ def test_s3_read_failure_on_list():
 
 
 def test_s3_read_failure_on_download():
-    csv_data = {"1234/upload/a.csv": SAMPLE_CSV_1}
+    csv_data = {f"uploads/{TICKET}/a.csv": SAMPLE_CSV_1}
     s3_mock = _create_mock_s3(
         csv_contents=csv_data, download_error=RuntimeError("S3 Connection Reset")
     )
 
     event = {
-        "input-s3-uri": "s3://test-bucket/1234/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/1234/merged.csv",
     }
 
@@ -304,13 +486,14 @@ def test_s3_read_failure_on_download():
 
 # 12. S3 write failure -> MergeError.
 def test_s3_write_failure_on_upload():
-    csv_data = {"1234/upload/a.csv": SAMPLE_CSV_1}
+    csv_data = {f"uploads/{TICKET}/a.csv": SAMPLE_CSV_1}
     s3_mock = _create_mock_s3(
         csv_contents=csv_data, upload_error=RuntimeError("S3 PutObject Access Denied")
     )
 
     event = {
-        "input-s3-uri": "s3://test-bucket/1234/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/1234/merged.csv",
     }
 
@@ -321,13 +504,14 @@ def test_s3_write_failure_on_upload():
 # 13. Merge conversion failure (e.g., mismatched header) -> MergeError.
 def test_conversion_failure_mismatched_headers():
     csv_data = {
-        "1234/upload/a.csv": SAMPLE_HEADER + "2026-01-01,Widget A,1,10.00,10.00\n",
-        "1234/upload/b.csv": "colA,colB,colC\n1,2,3\n",
+        f"uploads/{TICKET}/a.csv": SAMPLE_HEADER + "2026-01-01,Widget A,1,10.00,10.00\n",
+        f"uploads/{TICKET}/b.csv": "colA,colB,colC\n1,2,3\n",
     }
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     event = {
-        "input-s3-uri": "s3://test-bucket/1234/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/1234/merged.csv",
     }
 
@@ -340,11 +524,12 @@ def test_no_csv_contents_in_logs_or_stdout(caplog, capsys):
     secret_marker = "CONFIDENTIAL_PII_DATA_12345"
     csv_with_secret = SAMPLE_HEADER + f"2026-01-01,{secret_marker},1,10.00,10.00\n"
 
-    csv_data = {"12345/upload/a.csv": csv_with_secret}
+    csv_data = {f"uploads/{TICKET}/a.csv": csv_with_secret}
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     event = {
-        "input-s3-uri": "s3://test-bucket/12345/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/12345/merged.csv",
     }
 
@@ -379,13 +564,14 @@ def test_get_s3_client_lazy_factory(monkeypatch):
 
 
 def test_s3_client_default_creation(monkeypatch):
-    csv_data = {"12345/upload/a.csv": SAMPLE_CSV_1}
+    csv_data = {f"uploads/{TICKET}/a.csv": SAMPLE_CSV_1}
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     monkeypatch.setattr("merge.lambda_handler.get_s3_client", lambda: s3_mock)
 
     event = {
-        "input-s3-uri": "s3://test-bucket/12345/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/12345/merged.csv",
     }
 
@@ -400,7 +586,8 @@ def test_s3_client_creation_failure(monkeypatch):
     monkeypatch.setattr("merge.lambda_handler.get_s3_client", fail_factory)
 
     event = {
-        "input-s3-uri": "s3://test-bucket/12345/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/12345/merged.csv",
     }
 
@@ -410,13 +597,14 @@ def test_s3_client_creation_failure(monkeypatch):
 
 def test_duplicate_filenames_nested_subfolders():
     csv_data = {
-        "12345/upload/sub1/data.csv": SAMPLE_CSV_1,
-        "12345/upload/sub2/data.csv": SAMPLE_CSV_2,
+        f"uploads/{TICKET}/sub1/data.csv": SAMPLE_CSV_1,
+        f"uploads/{TICKET}/sub2/data.csv": SAMPLE_CSV_2,
     }
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     event = {
-        "input-s3-uri": "s3://test-bucket/12345/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/12345/merged.csv",
     }
 
@@ -426,7 +614,7 @@ def test_duplicate_filenames_nested_subfolders():
 
 
 def test_merge_produced_no_output_file(monkeypatch):
-    csv_data = {"12345/upload/a.csv": SAMPLE_CSV_1}
+    csv_data = {f"uploads/{TICKET}/a.csv": SAMPLE_CSV_1}
     s3_mock = _create_mock_s3(csv_contents=csv_data)
 
     # Mock merge_csv_files to do nothing (not create output file)
@@ -436,7 +624,8 @@ def test_merge_produced_no_output_file(monkeypatch):
     )
 
     event = {
-        "input-s3-uri": "s3://test-bucket/12345/upload",
+        "ticket": TICKET,
+        "input-s3-uri": f"s3://test-bucket/uploads/{TICKET}/",
         "output-s3-uri": "s3://test-bucket/12345/merged.csv",
     }
 

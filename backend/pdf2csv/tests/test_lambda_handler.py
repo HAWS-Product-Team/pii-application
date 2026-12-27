@@ -16,6 +16,11 @@ from pdf2csv.lambda_handler import (
     handler,
 )
 
+TICKET = "01MAJMY94FN2ZAE814HVKTQZ7V"
+PREFIX = f"uploads/{TICKET}/"
+URI = f"s3://pii-data-pipeline-input-dev/{PREFIX}"
+EVENT = {"ticket": TICKET, "input-s3-uri": URI}
+
 
 class MockPaginator:
     """Mock boto3 S3 paginator."""
@@ -24,7 +29,14 @@ class MockPaginator:
         self.pages = pages
 
     def paginate(self, **kwargs):
-        yield from self.pages
+        for page in self.pages:
+            yield {
+                "Contents": [
+                    obj
+                    for obj in page.get("Contents", [])
+                    if obj["Key"].startswith(kwargs.get("Prefix", ""))
+                ]
+            }
 
 
 def create_fake_s3_client(objects_dict=None):
@@ -74,14 +86,10 @@ def create_fake_s3_client(objects_dict=None):
 
 
 def fake_conversion(input_path, output_path=None, **kwargs):
-    """Simulate successful conversion producing a CSV for every PDF in input_dir."""
-    for f in os.listdir(input_path):
-        if f.lower().endswith(".pdf"):
-            base = f[:-4]
-            csv_path = os.path.join(output_path, f"{base}.csv")
-            with open(csv_path, "w", encoding="utf-8") as out:
-                out.write("date,item_description,quantity,unit_price,total_price\n")
-                out.write("2024-01-01,Test Item,1,10.00,10.00\n")
+    """Simulate conversion of one PDF to its corresponding CSV."""
+    with open(output_path, "w", encoding="utf-8") as out:
+        out.write("date,item_description,quantity,unit_price,total_price\n")
+        out.write("2024-01-01,Test Item,1,10.00,10.00\n")
     return 0
 
 
@@ -91,19 +99,19 @@ def test_valid_event_success(mocker):
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/statement.pdf": (b"%PDF-1.4 mock content", 100),
+            PREFIX + "statement.pdf": (b"%PDF-1.4 mock content", 100),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     response = handler(event, s3_client=fake_s3)
 
     assert response == {
-        "ticket": "123456789",
+        "ticket": TICKET,
         "status": "SUCCEEDED",
-        "output-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload",
+        "output-s3-uri": URI,
     }
-    assert "123456789/upload/statement.csv" in fake_s3.uploaded_objects
+    assert PREFIX + "statement.csv" in fake_s3.uploaded_objects
 
 
 # Case 2: Missing input-s3-uri -> Pdf2CsvError
@@ -136,7 +144,7 @@ def test_event_missing_or_invalid_input_s3_uri(invalid_event):
 )
 def test_malformed_s3_uri(uri):
     with pytest.raises(Pdf2CsvError):
-        handler({"input-s3-uri": uri})
+        handler({"ticket": TICKET, "input-s3-uri": uri})
 
 
 # Case 4: Missing or invalid (non-numeric) ticket -> Pdf2CsvError
@@ -160,19 +168,19 @@ def test_trailing_slash_uri_accepted(mocker):
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/statement.pdf": (b"%PDF-1.4 mock content", 100),
+            PREFIX + "statement.pdf": (b"%PDF-1.4 mock content", 100),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload/"}
+    event = EVENT
     response = handler(event, s3_client=fake_s3)
 
     assert response == {
-        "ticket": "123456789",
+        "ticket": TICKET,
         "status": "SUCCEEDED",
-        "output-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload/",
+        "output-s3-uri": URI,
     }
-    assert "123456789/upload/statement.csv" in fake_s3.uploaded_objects
+    assert PREFIX + "statement.csv" in fake_s3.uploaded_objects
 
 
 # Case 6: PDFs listed and downloaded, conversion invoked over directory
@@ -181,16 +189,19 @@ def test_pdfs_listed_downloaded_conversion_invoked(mocker):
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/file1.pdf": (b"%PDF-1.4 file 1", 100),
-            "123456789/upload/file2.pdf": (b"%PDF-1.4 file 2", 200),
+            PREFIX + "file1.pdf": (b"%PDF-1.4 file 1", 100),
+            PREFIX + "file2.pdf": (b"%PDF-1.4 file 2", 200),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     response = handler(event, s3_client=fake_s3)
 
     assert response["status"] == "SUCCEEDED"
-    assert mock_convert.call_count == 1
+    assert mock_convert.call_count == 2
+    assert {
+        os.path.basename(call.kwargs["input_path"]) for call in mock_convert.call_args_list
+    } == {"file1.pdf", "file2.pdf"}
     call_args = mock_convert.call_args[1]
     assert "input_path" in call_args and "output_path" in call_args
 
@@ -201,32 +212,32 @@ def test_csvs_uploaded_to_correct_keys(mocker):
 
     fake_s3 = create_fake_s3_client(
         {
-            "99999/upload/order1.pdf": (b"%PDF-1.4 order 1", 50),
-            "99999/upload/order2.PDF": (b"%PDF-1.4 order 2", 60),
+            PREFIX + "order1.pdf": (b"%PDF-1.4 order 1", 50),
+            PREFIX + "order2.PDF": (b"%PDF-1.4 order 2", 60),
         }
     )
 
-    event = {"input-s3-uri": "s3://my-bucket/99999/upload"}
+    event = EVENT
     handler(event, s3_client=fake_s3)
 
-    assert "99999/upload/order1.csv" in fake_s3.uploaded_objects
-    assert "99999/upload/order2.csv" in fake_s3.uploaded_objects
+    assert PREFIX + "order1.csv" in fake_s3.uploaded_objects
+    assert PREFIX + "order2.csv" in fake_s3.uploaded_objects
 
 
 # Case 8: No PDFs at input prefix -> Pdf2CsvError
 def test_no_pdfs_at_prefix():
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/notes.txt": (b"plain text", 50),
-            "123456789/upload/data.csv": (b"csv data", 50),
+            PREFIX + "notes.txt": (b"plain text", 50),
+            PREFIX + "data.csv": (b"csv data", 50),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     with pytest.raises(Pdf2CsvError) as exc_info:
         handler(event, s3_client=fake_s3)
     assert "no PDFs" in str(exc_info.value)
-    assert "123456789" in str(exc_info.value)
+    assert TICKET in str(exc_info.value)
 
 
 # Case 9: Total input size exceeds budget -> Pdf2CsvError before download
@@ -235,17 +246,17 @@ def test_total_input_size_exceeds_budget(mocker):
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/large1.pdf": (b"large", 3 * 1024 * 1024 * 1024),
-            "123456789/upload/large2.pdf": (b"large", 2 * 1024 * 1024 * 1024),
+            PREFIX + "large1.pdf": (b"large", 3 * 1024 * 1024 * 1024),
+            PREFIX + "large2.pdf": (b"large", 2 * 1024 * 1024 * 1024),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     with pytest.raises(Pdf2CsvError) as exc_info:
         handler(event, s3_client=fake_s3, storage_budget=DEFAULT_EPHEMERAL_STORAGE_BUDGET)
 
     assert "ephemeral storage budget" in str(exc_info.value)
-    assert "123456789" in str(exc_info.value)
+    assert TICKET in str(exc_info.value)
     # Ensure download and conversion were not attempted
     assert fake_s3.download_file.call_count == 0
     assert mock_convert.call_count == 0
@@ -259,18 +270,18 @@ def test_s3_read_failure_listing():
         "ListObjectsV2",
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     with pytest.raises(Pdf2CsvError) as exc_info:
         handler(event, s3_client=fake_s3)
     assert "S3 read failure" in str(exc_info.value)
-    assert "123456789" in str(exc_info.value)
+    assert TICKET in str(exc_info.value)
 
 
 def test_s3_read_failure_downloading(mocker):
     mocker.patch("pdf2csv.lambda_handler.process_input")
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/test.pdf": (b"%PDF-1.4 content", 100),
+            PREFIX + "test.pdf": (b"%PDF-1.4 content", 100),
         }
     )
     fake_s3.download_file.side_effect = ClientError(
@@ -278,11 +289,11 @@ def test_s3_read_failure_downloading(mocker):
         "GetObject",
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     with pytest.raises(Pdf2CsvError) as exc_info:
         handler(event, s3_client=fake_s3)
     assert "S3 read failure" in str(exc_info.value)
-    assert "123456789/upload/test.pdf" in str(exc_info.value)
+    assert PREFIX + "test.pdf" in str(exc_info.value)
 
 
 # Case 11: S3 write failure -> Pdf2CsvError
@@ -290,7 +301,7 @@ def test_s3_write_failure(mocker):
     mocker.patch("pdf2csv.lambda_handler.process_input", side_effect=fake_conversion)
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/test.pdf": (b"%PDF-1.4 content", 100),
+            PREFIX + "test.pdf": (b"%PDF-1.4 content", 100),
         }
     )
     fake_s3.put_object.side_effect = ClientError(
@@ -298,44 +309,43 @@ def test_s3_write_failure(mocker):
         "PutObject",
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     with pytest.raises(Pdf2CsvError) as exc_info:
         handler(event, s3_client=fake_s3)
     assert "S3 write failure" in str(exc_info.value)
-    assert "123456789/upload/test.csv" in str(exc_info.value)
+    assert PREFIX + "test.csv" in str(exc_info.value)
 
 
 # Case 12: Conversion produces no CSV -> Pdf2CsvError
-def test_conversion_produces_no_csv(mocker):
+def test_conversion_produces_no_csv(mocker, caplog):
     # Process_input runs but outputs nothing
     mocker.patch("pdf2csv.lambda_handler.process_input", return_value=0)
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/bad.pdf": (b"%PDF-1.4 corrupted", 100),
+            PREFIX + "bad.pdf": (b"%PDF-1.4 corrupted", 100),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
-    with pytest.raises(Pdf2CsvError) as exc_info:
-        handler(event, s3_client=fake_s3)
-    assert "conversion produced no CSV" in str(exc_info.value)
-    assert "123456789/upload/bad.pdf" in str(exc_info.value)
+    response = handler(EVENT, s3_client=fake_s3)
+    assert response["status"] == "SUCCEEDED"
+    assert not fake_s3.uploaded_objects
+    assert PREFIX + "bad.pdf" in caplog.text
 
 
-def test_conversion_failure_exit_code(mocker):
+def test_conversion_failure_exit_code(mocker, caplog):
     mocker.patch("pdf2csv.lambda_handler.process_input", return_value=1)
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/bad.pdf": (b"%PDF-1.4 corrupted", 100),
+            PREFIX + "bad.pdf": (b"%PDF-1.4 corrupted", 100),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
-    with pytest.raises(Pdf2CsvError) as exc_info:
-        handler(event, s3_client=fake_s3)
-    assert "conversion failed" in str(exc_info.value)
+    response = handler(EVENT, s3_client=fake_s3)
+    assert response["status"] == "SUCCEEDED"
+    assert not fake_s3.uploaded_objects
+    assert PREFIX + "bad.pdf" in caplog.text
 
 
 # Case 13: No PDF/CSV contents in logs or stdout
@@ -343,29 +353,26 @@ def test_no_pdf_or_csv_contents_in_logs_or_stdout(mocker, capsys, caplog):
     secret_string = "CONFIDENTIAL_PII_SSN_987654321"
 
     def secret_conversion(input_path, output_path=None, **kwargs):
-        for f in os.listdir(input_path):
-            if f.lower().endswith(".pdf"):
-                base = f[:-4]
-                csv_path = os.path.join(output_path, f"{base}.csv")
-                with open(csv_path, "w", encoding="utf-8") as out:
-                    out.write(
-                        f"date,item_description,quantity,unit_price,total_price\n2024-01-01,{secret_string},1,10.00,10.00\n"
-                    )
+        with open(output_path, "w", encoding="utf-8") as out:
+            out.write(
+                f"date,item_description,quantity,unit_price,total_price\n2024-01-01,{secret_string},1,10.00,10.00\n"
+            )
         return 0
 
     mocker.patch("pdf2csv.lambda_handler.process_input", side_effect=secret_conversion)
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/statement.pdf": (f"%PDF-1.4 {secret_string}".encode(), 100),
+            PREFIX + "statement.pdf": (f"%PDF-1.4 {secret_string}".encode(), 100),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     with caplog.at_level(logging.DEBUG):
         response = handler(event, s3_client=fake_s3)
 
     assert response["status"] == "SUCCEEDED"
+    assert PREFIX + "statement.csv" in fake_s3.uploaded_objects
 
     captured = capsys.readouterr()
     assert secret_string not in captured.out
@@ -392,12 +399,10 @@ def test_fallback_s3_methods(mocker):
 
     # Client without get_paginator, without download_file, without put_object
     client = MagicMock(spec=["list_objects_v2", "get_object", "upload_file"])
-    client.list_objects_v2.return_value = {
-        "Contents": [{"Key": "123456789/upload/stmt.pdf", "Size": 100}]
-    }
+    client.list_objects_v2.return_value = {"Contents": [{"Key": PREFIX + "stmt.pdf", "Size": 100}]}
     client.get_object.return_value = {"Body": io.BytesIO(b"%PDF-1.4 mock")}
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     response = handler(event, s3_client=client)
 
     assert response["status"] == "SUCCEEDED"
@@ -409,31 +414,32 @@ def test_duplicate_basenames_handling(mocker):
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/dir1/statement.pdf": (b"%PDF-1.4 mock 1", 100),
-            "123456789/upload/dir2/statement.pdf": (b"%PDF-1.4 mock 2", 100),
+            PREFIX + "dir1/statement.pdf": (b"%PDF-1.4 mock 1", 100),
+            PREFIX + "dir2/statement.pdf": (b"%PDF-1.4 mock 2", 100),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
+    event = EVENT
     response = handler(event, s3_client=fake_s3)
 
     assert response["status"] == "SUCCEEDED"
-    assert "123456789/upload/dir1/statement.csv" in fake_s3.uploaded_objects
-    assert "123456789/upload/dir2/statement.csv" in fake_s3.uploaded_objects
+    assert PREFIX + "dir1/statement.csv" in fake_s3.uploaded_objects
+    assert PREFIX + "dir2/statement.csv" in fake_s3.uploaded_objects
 
 
-def test_conversion_exception_handling(mocker):
+def test_conversion_exception_handling(mocker, caplog):
     mocker.patch(
         "pdf2csv.lambda_handler.process_input", side_effect=RuntimeError("Converter crashed")
     )
 
     fake_s3 = create_fake_s3_client(
         {
-            "123456789/upload/statement.pdf": (b"%PDF-1.4 mock", 100),
+            PREFIX + "statement.pdf": (b"%PDF-1.4 mock", 100),
         }
     )
 
-    event = {"input-s3-uri": "s3://pii-data-pipeline-input-dev/123456789/upload"}
-    with pytest.raises(Pdf2CsvError) as exc_info:
-        handler(event, s3_client=fake_s3)
-    assert "conversion failed" in str(exc_info.value)
+    response = handler(EVENT, s3_client=fake_s3)
+    assert response["status"] == "SUCCEEDED"
+    assert not fake_s3.uploaded_objects
+    assert PREFIX + "statement.pdf" in caplog.text
+    assert "Converter crashed" not in caplog.text

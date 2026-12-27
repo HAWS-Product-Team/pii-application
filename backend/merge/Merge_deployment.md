@@ -1,5 +1,10 @@
 # Normalizer Lambda Deployment & Local Validation
 
+> **Story 3 contract:** Examples using numeric tickets below are historical and must not be used
+> with the current Lambda. See `../pdf2csv/prompts/Story 3 Submit and pdf2csv contract.md` for
+> coordinated deployment and rollback. Merge requires `ticket`, a canonical 26-character ULID,
+> `input-s3-uri` exactly `s3://<bucket>/uploads/<ticket>/`, and `output-s3-uri` for the merged CSV.
+
 ## Overview
 
 The **Merge** Lambda function is the second processing stage in the PII Data Pipeline:

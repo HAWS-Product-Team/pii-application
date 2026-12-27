@@ -27,3 +27,4 @@ requirements.txt
 .venv/
 build_lambda/
 build/
+.junie/plans/*

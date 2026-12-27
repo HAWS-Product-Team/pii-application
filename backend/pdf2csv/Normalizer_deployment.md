@@ -1,5 +1,10 @@
 # Normalizer Lambda Deployment & Local Validation
 
+> **Story 3 contract:** Examples using numeric tickets below are historical and must not be used
+> with the current Lambda. See `prompts/Story 3 Submit and pdf2csv contract.md` for coordinated
+> deployment and rollback. Normalize requires `ticket`, a canonical 26-character ULID, and
+> `input-s3-uri` exactly `s3://<bucket>/uploads/<ticket>/`.
+
 ## Overview
 
 The **Normalizer** Lambda function is the first processing stage in the PII Data Pipeline:

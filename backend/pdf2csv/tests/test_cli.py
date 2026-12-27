@@ -8,8 +8,7 @@ from pdf2csv.cli import main
 from pdf2csv.converter import process_input
 
 
-def test_process_input_single_file():
-    pdf_dir = "data/AmazonOrderHistoryPDFs"
+def test_process_input_single_file(pdf_dir):
     files = [f for f in os.listdir(pdf_dir) if f.endswith(".pdf")]
     sample_pdf = os.path.join(pdf_dir, files[0])
 
@@ -22,8 +21,7 @@ def test_process_input_single_file():
     assert "date,item_description,quantity,unit_price,total_price" in out.getvalue()
 
 
-def test_process_input_directory():
-    pdf_dir = "data/AmazonOrderHistoryPDFs"
+def test_process_input_directory(pdf_dir):
     with tempfile.TemporaryDirectory() as tmp_out:
         err = io.StringIO()
         exit_code = process_input(pdf_dir, output_path=tmp_out, err_stream=err)
@@ -47,13 +45,11 @@ def test_process_input_nonexistent_path():
     assert "Error discovering PDFs" in err.getvalue()
 
 
-def test_process_input_partial_failure():
+def test_process_input_partial_failure(pdf_dir):
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create one valid PDF and one corrupted PDF
         valid_pdf = os.path.join(tmpdir, "valid.pdf")
-        src_valid = os.path.join(
-            "data/AmazonOrderHistoryPDFs", os.listdir("data/AmazonOrderHistoryPDFs")[0]
-        )
+        src_valid = os.path.join(pdf_dir, os.listdir(pdf_dir)[0])
         with open(src_valid, "rb") as sf, open(valid_pdf, "wb") as df:
             df.write(sf.read())
 
@@ -85,10 +81,8 @@ def test_cli_main_missing_arguments():
     assert excinfo.value.code != 0
 
 
-def test_cli_main_two_arguments():
-    pdf_path = os.path.join(
-        "data/AmazonOrderHistoryPDFs", os.listdir("data/AmazonOrderHistoryPDFs")[0]
-    )
+def test_cli_main_two_arguments(pdf_dir):
+    pdf_path = os.path.join(pdf_dir, os.listdir(pdf_dir)[0])
     with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tf:
         out_csv = tf.name
 
@@ -103,8 +97,7 @@ def test_cli_main_two_arguments():
             os.remove(out_csv)
 
 
-def test_cli_main_directory_to_directory():
-    pdf_dir = "data/AmazonOrderHistoryPDFs"
+def test_cli_main_directory_to_directory(pdf_dir):
     with tempfile.TemporaryDirectory() as tmp_out:
         exit_code = main([pdf_dir, tmp_out, "--debug"])
         assert exit_code == 0
@@ -112,13 +105,11 @@ def test_cli_main_directory_to_directory():
         assert len(csv_files) == 7
 
 
-def test_cli_run_as_module():
+def test_cli_run_as_module(pdf_dir):
     import subprocess
     import sys
 
-    pdf_path = os.path.join(
-        "data/AmazonOrderHistoryPDFs", os.listdir("data/AmazonOrderHistoryPDFs")[0]
-    )
+    pdf_path = os.path.join(pdf_dir, os.listdir(pdf_dir)[0])
     with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tf:
         out_csv = tf.name
 

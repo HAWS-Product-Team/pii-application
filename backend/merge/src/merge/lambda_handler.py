@@ -5,15 +5,16 @@ the merge core engine, and uploading the consolidated CSV to S3.
 
 Expected event:
     {
-        "input-s3-uri": "s3://bucket/123456789/upload",
-        "output-s3-uri": "s3://bucket/123456789/purchase_data.csv"
+        "ticket": "01MAJMY94FN2ZAE814HVKTQZ7V",
+        "input-s3-uri": "s3://bucket/uploads/01MAJMY94FN2ZAE814HVKTQZ7V/",
+        "output-s3-uri": "s3://bucket/results/purchase_data.csv"
     }
 
 Success response:
     {
-        "ticket": "123456789",
+        "ticket": "01MAJMY94FN2ZAE814HVKTQZ7V",
         "status": "SUCCEEDED",
-        "output-s3-uri": "s3://bucket/123456789/purchase_data.csv"
+        "output-s3-uri": "s3://bucket/results/purchase_data.csv"
     }
 """
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import tempfile
 from urllib.parse import urlparse
@@ -38,11 +40,42 @@ DEFAULT_MAX_INPUT_BYTES = int(
 )
 
 
+class NoValidInputsError(MergeError):
+    """The ticket was marked failed because no CSV inputs were found."""
+
+
 def get_s3_client():
     """Module-level factory to instantiate boto3 S3 client."""
     import boto3
 
     return boto3.client("s3")
+
+
+def get_dynamodb_client():
+    """Create a DynamoDB client for ticket status updates."""
+    import boto3
+
+    return boto3.client("dynamodb")
+
+
+def _mark_no_valid_inputs(ticket: str, dynamodb_client: object = None) -> None:
+    table = os.environ.get("TICKET_TABLE_NAME", "")
+    if not table.strip():
+        raise MergeError("TICKET_TABLE_NAME must be configured for ticket status updates")
+    if dynamodb_client is None:
+        dynamodb_client = get_dynamodb_client()
+    dynamodb_client.update_item(
+        TableName=table,
+        Key={"ticket_id": {"S": ticket}},
+        UpdateExpression="SET #status = :failed",
+        ConditionExpression="attribute_exists(#ticket) AND #status IN (:starting, :processing, :failed)",
+        ExpressionAttributeNames={"#ticket": "ticket_id", "#status": "job_status"},
+        ExpressionAttributeValues={
+            ":starting": {"S": "STARTING_PIPELINE"},
+            ":processing": {"S": "PROCESSING"},
+            ":failed": {"S": "FAILED_NO_VALID_INPUTS"},
+        },
+    )
 
 
 def _parse_s3_uri(uri: str, field_name: str) -> tuple[str, str]:
@@ -68,21 +101,24 @@ def _parse_s3_uri(uri: str, field_name: str) -> tuple[str, str]:
     return bucket, key
 
 
-def _extract_ticket(input_uri: str, input_key: str) -> str:
-    """Extract and validate the numeric ticket number from the input S3 path."""
-    segments = [s for s in input_key.strip("/").split("/") if s]
-    if not segments:
-        raise MergeError(
-            f"Missing ticket number in input S3 URI '{input_uri}'"
-        )
+def _validate_input(event: dict, input_uri: str) -> tuple[str, str, str]:
+    ticket = event.get("ticket")
+    if not isinstance(ticket, str) or not re.fullmatch(
+        r"[0-7][0-9A-HJKMNP-TV-Z]{25}", ticket
+    ):
+        raise MergeError("Event field 'ticket' must be a canonical 26-character ULID")
 
-    ticket = segments[0]
-    if not ticket.isdigit():
+    if not isinstance(input_uri, str):
+        raise MergeError("Event field 'input-s3-uri' must be an S3 upload URI")
+    match = re.fullmatch(
+        rf"s3://([A-Za-z0-9][A-Za-z0-9.-]*)/uploads/{ticket}/", input_uri
+    )
+    if not match:
         raise MergeError(
-            f"Invalid ticket number '{ticket}' in input S3 URI '{input_uri}': ticket must be numeric"
+            "Event field 'input-s3-uri' must be s3://<bucket>/uploads/<ticket>/ "
+            "and match the event ticket"
         )
-
-    return ticket
+    return match.group(1), f"uploads/{ticket}/", ticket
 
 
 def handler(
@@ -90,6 +126,7 @@ def handler(
     context: object = None,
     s3_client: object = None,
     max_input_bytes: int = DEFAULT_MAX_INPUT_BYTES,
+    dynamodb_client: object = None,
 ) -> dict:
     """Merge CSV files from S3 and upload the consolidated output to S3.
 
@@ -98,6 +135,7 @@ def handler(
         context: Lambda context object (unused).
         s3_client: Injectable S3 client for unit testing.
         max_input_bytes: Maximum total input size in bytes allowed before download.
+        dynamodb_client: Injectable DynamoDB client for ticket status updates.
 
     Returns:
         Dict containing ticket, status ("SUCCEEDED"), and output-s3-uri.
@@ -117,7 +155,7 @@ def handler(
     if not output_uri:
         raise MergeError("Missing required event field: 'output-s3-uri'")
 
-    in_bucket, in_key = _parse_s3_uri(input_uri, "input-s3-uri")
+    in_bucket, in_key, ticket = _validate_input(event, input_uri)
     out_bucket, out_key = _parse_s3_uri(output_uri, "output-s3-uri")
 
     if output_uri.endswith("/") or not out_key:
@@ -125,7 +163,6 @@ def handler(
             f"Malformed output S3 URI: '{output_uri}'. Must specify a destination file path."
         )
 
-    ticket = _extract_ticket(input_uri, in_key)
 
     logger.info(
         "Starting merge orchestration for ticket=%s input=%s output=%s",
@@ -158,7 +195,8 @@ def handler(
         ) from exc
 
     if not csv_objects:
-        raise MergeError(
+        _mark_no_valid_inputs(ticket, dynamodb_client)
+        raise NoValidInputsError(
             f"No CSVs found at input path '{input_uri}' for ticket '{ticket}'"
         )
 

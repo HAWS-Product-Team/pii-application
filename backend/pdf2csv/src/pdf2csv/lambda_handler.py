@@ -1,10 +1,12 @@
 """AWS Lambda handler for pdf2csv (Normalizer stage in PII Data Pipeline)."""
 
+import csv
+import io
 import logging
 import os
+import re
 import shutil
 import tempfile
-from urllib.parse import urlparse
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -47,6 +49,10 @@ def parse_and_validate_event(event: dict) -> tuple[str, str, str, str]:
     if not isinstance(event, dict):
         raise Pdf2CsvError("Invalid event: event must be a JSON dictionary")
 
+    ticket = event.get("ticket")
+    if not isinstance(ticket, str) or not re.fullmatch(r"[0-7][0-9A-HJKMNP-TV-Z]{25}", ticket):
+        raise Pdf2CsvError("Field 'ticket' must be a 26-character uppercase ULID")
+
     if "input-s3-uri" not in event:
         raise Pdf2CsvError("Missing required field 'input-s3-uri' in event")
 
@@ -54,31 +60,15 @@ def parse_and_validate_event(event: dict) -> tuple[str, str, str, str]:
     if not isinstance(input_s3_uri, str) or not input_s3_uri.strip():
         raise Pdf2CsvError("Field 'input-s3-uri' must be a non-empty string")
 
-    input_s3_uri = input_s3_uri.strip()
-    if not input_s3_uri.startswith("s3://"):
-        raise Pdf2CsvError(f"Malformed S3 URI: '{input_s3_uri}' does not start with 's3://'")
-
-    parsed = urlparse(input_s3_uri)
-    bucket = parsed.netloc
-    if not bucket:
-        raise Pdf2CsvError(f"Malformed S3 URI: '{input_s3_uri}' is missing bucket name")
-
-    path = parsed.path.lstrip("/")
-    if not path:
-        raise Pdf2CsvError(f"Malformed S3 URI: '{input_s3_uri}' is missing object key/prefix")
-
-    segments = [s for s in path.split("/") if s]
-    if not segments:
-        raise Pdf2CsvError(f"Malformed S3 URI: '{input_s3_uri}' is missing path segments")
-
-    ticket = segments[0]
-    if not ticket.isdigit():
+    prefix = f"uploads/{ticket}/"
+    match = re.fullmatch(
+        r"s3://([a-z0-9][a-z0-9.-]*[a-z0-9]|[a-z0-9])/" + re.escape(prefix), input_s3_uri
+    )
+    if not match:
         raise Pdf2CsvError(
-            f"Missing or invalid ticket number in S3 URI '{input_s3_uri}': "
-            f"first path segment '{ticket}' must be numeric"
+            "Field 'input-s3-uri' must be s3://<bucket>/uploads/<ticket>/ and match 'ticket'"
         )
-
-    prefix = path
+    bucket = match.group(1)
     return input_s3_uri, bucket, prefix, ticket
 
 
@@ -151,7 +141,7 @@ def handler(
     """AWS Lambda entry point for PDF-to-CSV Normalizer stage.
 
     Args:
-        event: Dict containing 'input-s3-uri'.
+        event: Dict containing 'ticket' and 'input-s3-uri'.
         context: Lambda context (unused).
         s3_client: Optional injected S3 client for testing.
         storage_budget: Optional max allowed input size in bytes.
@@ -160,7 +150,7 @@ def handler(
         Dict with 'ticket', 'status', 'output-s3-uri'.
 
     Raises:
-        Pdf2CsvError: On validation, S3 I/O, or conversion failure.
+        Pdf2CsvError: On validation or S3 I/O failure.
     """
     input_s3_uri, bucket, prefix, ticket = parse_and_validate_event(event)
 
@@ -238,24 +228,29 @@ def handler(
 
             pdf_mappings.append((s3_key, local_pdf_path, local_csv_path, s3_csv_key))
 
-        # 6. Invoke conversion
-        try:
-            exit_code = process_input(input_path=input_dir, output_path=output_dir)
-            if exit_code != 0:
-                raise Pdf2CsvError(
-                    f"Ticket {ticket}: conversion failed for input path '{input_s3_uri}'"
+        converted = 0
+        for s3_key, local_pdf_path, local_csv_path, s3_csv_key in pdf_mappings:
+            try:
+                exit_code = process_input(
+                    input_path=local_pdf_path,
+                    output_path=local_csv_path,
+                    stream=io.StringIO(),
+                    err_stream=io.StringIO(),
                 )
-        except Pdf2CsvError:
-            raise
-        except Exception as e:
-            raise Pdf2CsvError(
-                f"Ticket {ticket}: conversion failed for input path '{input_s3_uri}': {e}"
-            ) from e
-
-        # 7. Upload produced CSVs and verify all inputs converted
-        for s3_key, _local_pdf_path, local_csv_path, s3_csv_key in pdf_mappings:
-            if not os.path.exists(local_csv_path):
-                raise Pdf2CsvError(f"Ticket {ticket}: conversion produced no CSV for '{s3_key}'")
+                if exit_code != 0 or not os.path.isfile(local_csv_path):
+                    raise ValueError("conversion failed")
+                with open(local_csv_path, encoding="utf-8", newline="") as csv_file:
+                    rows = csv.reader(csv_file)
+                    next(rows, None)
+                    if not any(any(field.strip() for field in row) for row in rows):
+                        raise ValueError("conversion produced no records")
+            except Exception:  # noqa: BLE001 - individual malformed PDFs must not stop the job
+                logger.error(
+                    "Ticket %s: conversion failed or produced no records for PDF key '%s'",
+                    ticket,
+                    s3_key,
+                )
+                continue
 
             try:
                 with open(local_csv_path, "rb") as f:
@@ -277,6 +272,7 @@ def handler(
                     )
                 else:
                     raise Pdf2CsvError(f"Ticket {ticket}: client has no upload capability")
+                converted += 1
             except Pdf2CsvError:
                 raise
             except Exception as e:
@@ -287,7 +283,7 @@ def handler(
         logger.info(
             "Ticket %s: successfully converted and uploaded %d CSV(s)",
             ticket,
-            len(pdf_mappings),
+            converted,
         )
 
         # 9. Return success response

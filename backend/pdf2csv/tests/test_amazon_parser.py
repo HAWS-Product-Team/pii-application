@@ -182,10 +182,7 @@ def test_footer_patterns_terminate_item_parsing():
     assert records[0].item_description == "Desk Lamp LED"
 
 
-def test_all_sample_pdfs():
-    pdf_dir = "data/AmazonOrderHistoryPDFs"
-    if not os.path.isdir(pdf_dir):
-        return
+def test_all_sample_pdfs(pdf_dir):
 
     parser = AmazonOrderHistoryParser()
     total_records = 0

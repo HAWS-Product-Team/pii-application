@@ -35,8 +35,7 @@ def test_process_input_empty_directory():
         assert any("No PDF files found" in msg for msg in err)
 
 
-def test_process_input_write_failure():
-    pdf_dir = "data/AmazonOrderHistoryPDFs"
+def test_process_input_write_failure(pdf_dir):
     files = [f for f in os.listdir(pdf_dir) if f.endswith(".pdf")]
     sample_pdf = os.path.join(pdf_dir, files[0])
 
@@ -83,8 +82,7 @@ def test_convert_pdf_zero_records(mocker):
     assert "Zero records extracted" in str(excinfo.value)
 
 
-def test_multiple_pdfs_with_file_output_error():
-    pdf_dir = "data/AmazonOrderHistoryPDFs"
+def test_multiple_pdfs_with_file_output_error(pdf_dir):
     with tempfile.NamedTemporaryFile(suffix=".csv") as tf:
         err = []
         exit_code = process_input(
