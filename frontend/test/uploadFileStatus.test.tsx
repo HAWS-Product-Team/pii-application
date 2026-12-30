@@ -54,4 +54,47 @@ describe("UploadFile upload status", () => {
             "secret-token"
         );
     });
+
+    it.each([
+        ["FAILED", "INSUFFICIENT_DATA", true, "Please upload four months of history."],
+        ["FAILED", "PROCESSING_FAILED", false, "Something went wrong on our end."],
+        ["UPLOAD_EXPIRED", "UPLOAD_EXPIRED", true, "The API says to upload again."],
+    ])("displays the API failure message for %s / %s without an upload link", async (jobStatus, code, userActionable, message) => {
+        api.getUploadStatus.mockResolvedValue({
+            jobStatus,
+            failure: { code, message, userActionable },
+            links: [{ rel: "upload", href: "/spending-history", label: "Start over" }],
+        });
+        const user = userEvent.setup();
+        const { container } = render(<UploadFile isImporting={false} onImportComplete={vi.fn()} />);
+        const input = container.querySelector('input[type="file"]');
+        if (!input) throw new Error("Dropzone file input was not rendered");
+        await user.upload(input, new File([new Uint8Array(1_048_576)], "statement.pdf", { type: "application/pdf" }));
+        await user.click(screen.getByRole("button", { name: "Upload Statements" }));
+        await screen.findByText(/uploaded successfully/i);
+        await user.click(screen.getByRole("button", { name: "Check upload status" }));
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(message);
+        expect(screen.queryByText(/uploaded successfully/i)).not.toBeInTheDocument();
+        expect(screen.queryByRole("link", { name: "Start over" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Start over" })).not.toBeInTheDocument();
+    });
+
+    it("shows processing completion after a previous failure", async () => {
+        api.getUploadStatus
+            .mockResolvedValueOnce({ jobStatus: "FAILED", failure: { code: "PROCESSING_FAILED", message: "Failed", userActionable: false } })
+            .mockResolvedValueOnce({ jobStatus: "COMPLETED" });
+        const user = userEvent.setup();
+        const { container } = render(<UploadFile isImporting={false} onImportComplete={vi.fn()} />);
+        const input = container.querySelector('input[type="file"]');
+        if (!input) throw new Error("Dropzone file input was not rendered");
+        await user.upload(input, new File([new Uint8Array(1_048_576)], "statement.pdf", { type: "application/pdf" }));
+        await user.click(screen.getByRole("button", { name: "Upload Statements" }));
+        await screen.findByText(/uploaded successfully/i);
+        await user.click(screen.getByRole("button", { name: "Check upload status" }));
+        await screen.findByRole("alert");
+        await user.click(screen.getByRole("button", { name: "Check upload status" }));
+        expect(await screen.findByRole("status")).toHaveTextContent(/processing.*complete/i);
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
 });

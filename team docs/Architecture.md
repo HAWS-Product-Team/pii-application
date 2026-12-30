@@ -125,16 +125,16 @@ the user anymore than a mortage calculater requires that step.
         "uploadUrl": "https://pii-data-pipeline-input-<env>.s3.amazonaws.com/123456789/uploads/statement.pdf?AWSAccessKeyId=...",
         "uploadUrl": "https://pii-data-pipeline-input-<env>.s3.amazonaws.com/123456789/uploads/statement2.pdf?AWSAccessKeyId=...",
       ],
-      "job_status": "PENDING",
+      "job_status": "AWAITING_UPLOAD",
       "estimatedSeconds": 45
     }
 
   GET /pii-report-status
     Headers:  Authorization: Bearer <ticket>.<secret>
     Response: {
-      "ticket": "123456789",
-      "job_status": "COMPLETED | IN_PROGRESS | FAILED",
-      "updatedAt": "2026-09-28T15:00:00Z"
+      "jobStatus": "AWAITING_UPLOAD | STARTING_PIPELINE | PROCESSING | COMPLETED | FAILED | FAILED_NO_VALID_INPUTS | UPLOAD_EXPIRED",
+      "uploadDeadlineAt": 1798412400,
+      "expectedFileCount": 3
     }
 
   GET /pii-report
@@ -165,7 +165,8 @@ the user anymore than a mortage calculater requires that step.
   - `ticket_id` (String): Unique numeric ticket ID (e.g., `123456789`).
   - `secret_hash` (String): Cryptographic hash of the ticket secret for token authentication.
   - `expected_file_count` (Number): number of files expected to be uploaded. 
-  - `job_status` (String): `AWAITING_UPLOAD` | `PROCESSING` | `COMPLETED` | `FAILED`
+  - `job_status` (String): `AWAITING_UPLOAD` | `STARTING_PIPELINE` | `PROCESSING` | `COMPLETED` | `FAILED` | `FAILED_NO_VALID_INPUTS` | `UPLOAD_EXPIRED`.
+  - `error_code` (optional String): `INSUFFICIENT_DATA` or `PROCESSING_FAILED` for `FAILED`.
   - `expires_at` (Number): Epoch timestamp set to 24 hours from creation for automatic item expiration.
   - `created_at` (String): ISO 8601 timestamp.
 
@@ -359,17 +360,15 @@ the user anymore than a mortage calculater requires that step.
 ```text
 1. User Initiates Upload:
    • Frontend issues POST /spending-history.
-   • API Gateway / backend mints unique numeric ticket (e.g. 123456789), computes secret token,
-     stores the hashed secret in DynamoDB (job_status="PENDING").
-   • Returns { ticket, secret, uploadUrl, job_status: "PENDING", estimatedSeconds: 45 }.
+   • API Gateway / backend mints a ticket and secret, storing its hash with job_status="AWAITING_UPLOAD".
+   • Returns the credentials and presigned upload URLs.
 
 2. Direct S3 Upload:
    • Frontend performs HTTP PUT of PDF statement(s) directly to S3 (.../{ticket}/uploads/) via presigned uploadUrl.
    • Upload completes without traversing intermediate compute or API payload limits.
 
 3. UploadWatcher:
-    * When the count of files in S3 matches what was expected, sets job_status="processing"
-    and starts Pipeline execution.
+    * When all expected files arrive, transitions through STARTING_PIPELINE to PROCESSING and starts the pipeline.
     
 4. Pipeline Execution (Step Functions):
    • Step Functions starts execution with payload:
@@ -385,11 +384,11 @@ the user anymore than a mortage calculater requires that step.
          writing pii-report.json to the S3 results bucket.
 
 5. Status Tracking:
-   • Frontend polls GET /pii-report-status every 5 seconds using Authorization: Bearer <ticket>.<secret>.
+   • The user checks GET /pii-report-status using Authorization: Ticket <ticket>:<secret>.
    • Custom Lambda Authorizer verifies the hashed secret against DynamoDB.
 
 6. Result Display:
-   • Frontend detects job_status="COMPLETED", requests GET /pii-report, and renders interactive inflation visuals.
+   • The status page displays completion. The report endpoint is currently a mock.
 
 7. Automatic Lifecycle Cleanup:
    • DynamoDB item expires automatically after 24 hours via DynamoDB TTL.
@@ -414,9 +413,12 @@ the user anymore than a mortage calculater requires that step.
      /aws/vendedlogs/states/<app_name>-data-pipeline-<env>.
 
 3. Client Notification:
-   • On subsequent polling of GET /pii-report-status, job_status returns FAILED.
-   • Frontend presents user-friendly error diagnostics and prompts the user to re-upload.
+   • On a subsequent status check, the API returns a catalogued failure message and an upload link.
+   • The frontend displays the message; the link is available to API clients only.
 ```
+
+Terminal pipeline writes depend on the separately owned infrastructure deployment. Until it is deployed and verified,
+completed or failed executions may leave tickets on `PROCESSING`; failed terminal writes require operator repair.
 
 ---
 

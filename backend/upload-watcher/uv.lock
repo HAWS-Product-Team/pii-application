@@ -173,6 +173,11 @@ wheels = [
 ]
 
 [[package]]
+name = "failure-catalog"
+version = "0.1.0"
+source = { directory = "../failure-catalog" }
+
+[[package]]
 name = "iniconfig"
 version = "2.3.1"
 source = { registry = "https://pypi.org/simple" }
@@ -321,6 +326,7 @@ source = { editable = "." }
 dependencies = [
     { name = "boto3" },
     { name = "boto3-stubs" },
+    { name = "failure-catalog" },
 ]
 
 [package.dev-dependencies]
@@ -334,6 +340,7 @@ dev = [
 requires-dist = [
     { name = "boto3", specifier = ">=1.34.0" },
     { name = "boto3-stubs", specifier = "~=1.44.22" },
+    { name = "failure-catalog", directory = "../failure-catalog" },
 ]
 
 [package.metadata.requires-dev]

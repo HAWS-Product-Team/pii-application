@@ -3,7 +3,7 @@ import pandas as pd
 import numpy as np
 import json
 from datetime import datetime, timezone
-from piicalculator.errors import PIICalculatorError, get_timestamp, write_json
+from piicalculator.errors import InsufficientDataError, PIICalculatorError, get_timestamp, write_json
 
 CATEGORIES = [
     "Housing",
@@ -58,7 +58,7 @@ def pii_calculator(csv_path, output_path):
     # Sort and find period
     all_months = sorted(df['month'].unique())
     if len(all_months) < 4:
-         raise PIICalculatorError("There is too little data for computing inflation.  Please upload a at least four months of data.")
+         raise InsufficientDataError("There is too little data for computing inflation.  Please upload a at least four months of data.")
 
     # Determine start and end months (excluding first and last)
     period_start = all_months[1]
@@ -85,7 +85,7 @@ def pii_calculator(csv_path, output_path):
             current_contiguous = 0
             
     if max_contiguous < 4:
-        raise PIICalculatorError("There is too little data for computing inflation.  Please upload a at least four months of data.")
+        raise InsufficientDataError("There is too little data for computing inflation.  Please upload a at least four months of data.")
 
     # Filter data to the period (excluding first and last month)
     mask = (df['month'] >= period_start) & (df['month'] <= period_end)

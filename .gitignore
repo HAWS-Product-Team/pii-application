@@ -3,6 +3,8 @@
 
 # JetBrains / PyCharm
 *.iml
+*.ipr
+*.iws
 .idea/misc.xml
 .idea/**
 .idea/modules.xml

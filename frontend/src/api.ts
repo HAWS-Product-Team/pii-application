@@ -116,6 +116,12 @@ export interface UploadStatus {
     jobStatus: string;
     uploadDeadlineAt?: number;
     expectedFileCount?: number;
+    failure?: {
+        code: string;
+        message: string;
+        userActionable: boolean;
+    };
+    links?: ApiLink[];
 }
 
 export interface UploadRetryOptions {

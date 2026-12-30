@@ -19,8 +19,10 @@ Submit ──► presigned S3 PUTs ──► UploadWatcher ──► Step Functi
 The browser retries transient PUT failures independently (up to three attempts
 with backoff). If a file still cannot be uploaded, the user can start a new
 batch; resuming an expired ticket is not supported. The status route lets the
-authenticated client check `AWAITING_UPLOAD`, `UPLOAD_EXPIRED`,
-`STARTING_PIPELINE`, and `PROCESSING` without submitting a ticket ID of its own.
+authenticated client check `AWAITING_UPLOAD`, `STARTING_PIPELINE`, `PROCESSING`,
+`COMPLETED`, `FAILED`, `FAILED_NO_VALID_INPUTS`, and `UPLOAD_EXPIRED` without
+submitting a ticket ID of its own. Pipeline terminal writes require the separately
+owned infrastructure changes and deployed verification.
 
 ## Lambda Deployment
 
@@ -43,8 +45,10 @@ chmod +x build_n_package_lambda.sh
 The script exports the locked production dependencies, installs them into a
 Python 3.12 / Linux arm64 staging directory inside the AWS Lambda base image,
 adds the `upload_watcher` package, removes test/build artifacts, and creates
-`upload-watcher.zip`. The archive can be shared by the event handler, sweeper,
-and status handler Lambdas; configure each function with its own handler below.
+`upload-watcher.zip` for the event handler and sweeper. The status Lambda has
+its own package; build it from `backend/status-handler` using
+`uv lock` and `./build_n_package_lambda.sh`. Each archive contains its own copy
+of the shared `failure-catalog` package.
 
 ### Lambda Configuration
 
@@ -52,7 +56,7 @@ and status handler Lambdas; configure each function with its own handler below.
 |---|---|---|---|---|---|
 | S3 event watcher | `upload_watcher.lambda_handler.handler` | `python3.12` | `arm64` | `256 MB` | `30 seconds` |
 | Scheduled sweeper | `upload_watcher.sweeper.handler` | `python3.12` | `arm64` | `256 MB` | `60 seconds` |
-| Authenticated status | `upload_watcher.status_handler.handler` | `python3.12` | `arm64` | `256 MB` | `10 seconds` |
+| Authenticated status (`status-handler.zip`) | `status_handler.lambda_handler.handler` | `python3.12` | `arm64` | `256 MB` | `10 seconds` |
 
 Configure the environment variables each handler actually uses:
 
@@ -129,15 +133,17 @@ overwrite a later status.
 
 ### Authenticated upload status
 
-Deploy `upload_watcher.status_handler.handler` as the protected `GET
+Deploy `status_handler.lambda_handler.handler` from `status-handler.zip` as the protected `GET
 /pii-report-status` integration. The API Gateway custom authorizer must supply
 `ticketId` in `requestContext.authorizer` (or
 `requestContext.authorizer.lambda` for HTTP API Lambda authorizers). The handler
-uses only that trusted context value, reads status/deadline/count, and never
+uses only that trusted context value, reads status/deadline/count/error code, and never
 accepts a caller-supplied ticket ID. Add an API-root link with relation
 `upload-status`; the frontend sends `Authorization: Ticket <ticketId>:<secret>`
 to that link. The route returns `jobStatus`, optional `uploadDeadlineAt`, and
-optional `expectedFileCount`; it never returns the secret hash.
+optional `expectedFileCount`; catalogued failures add `failure` and an API-only
+`upload` link. Unknown or absent error codes on `FAILED` use the generic failure
+message and log a warning. The route never returns the secret hash or raw errors.
 
 Allow the `OPTIONS` preflight through without Ticket authorization (or configure
 API Gateway to answer it directly) and allow the `Authorization` header from the
@@ -234,7 +240,9 @@ uv run pytest --cov=upload_watcher --cov-report=term-missing
 
 The tests use mocked S3, DynamoDB, and Step Functions clients and cover
 paginated reconciliation, count-short and complete batches, conditional races,
-execution retries, expiry, legacy tickets, and status authorization.
+execution retries, expiry, and legacy tickets. Run status authorization tests
+separately from `backend/status-handler` with
+`uv run pytest --cov=status_handler --cov-report=term-missing`.
 
 For a deployed invocation, prepare a real ticket with uploaded test PDFs and
 invoke the S3 handler with the matching event:

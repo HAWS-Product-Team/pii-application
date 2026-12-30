@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getUploadStatus, uploadPdf } from "../src/api";
+import { getUploadStatus, uploadPdf, type UploadStatus } from "../src/api";
 
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -54,6 +54,18 @@ describe("uploadPdf", () => {
 });
 
 describe("getUploadStatus", () => {
+    it("preserves typed optional failure and links fields", async () => {
+        const expected: UploadStatus = {
+            jobStatus: "FAILED",
+            failure: { code: "INSUFFICIENT_DATA", message: "Upload more history", userActionable: true },
+            links: [{ rel: "upload", href: "/spending-history" }],
+        };
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ links: [{ rel: "upload-status", href: "pii-report-status" }] }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => expected });
+        vi.stubGlobal("fetch", fetchMock);
+        expect(await getUploadStatus("ticket", "secret")).toEqual(expected);
+    });
     it.each([
         "https://attacker.example/status",
         "//attacker.example/status",

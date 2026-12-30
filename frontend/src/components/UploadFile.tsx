@@ -169,7 +169,10 @@ export default function UploadFile({
                 uploadSession.ticketId,
                 uploadSession.secret
             );
-            if (uploadStatus.jobStatus === "UPLOAD_EXPIRED") {
+            if (uploadStatus.failure) {
+                setStatus("");
+                setError(uploadStatus.failure.message);
+            } else if (uploadStatus.jobStatus === "UPLOAD_EXPIRED") {
                 setStatus("");
                 setError(
                     "This upload batch expired before all files arrived. Start a new batch with the selected PDFs."
@@ -180,6 +183,8 @@ export default function UploadFile({
                 setStatus("All uploads are confirmed. The pipeline is starting.");
             } else if (uploadStatus.jobStatus === "PROCESSING") {
                 setStatus("All uploads are confirmed. Processing is underway.");
+            } else if (uploadStatus.jobStatus === "COMPLETED") {
+                setStatus("Processing is complete.");
             } else {
                 setStatus(`Current upload status: ${uploadStatus.jobStatus}.`);
             }

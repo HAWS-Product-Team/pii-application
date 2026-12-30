@@ -9,6 +9,8 @@ from typing import Any
 
 import boto3
 
+from failure_catalog import FAILURES
+
 logger = logging.getLogger(__name__)
 
 HEADERS = {
@@ -57,11 +59,12 @@ def handler(
         response = dynamodb_client.get_item(
             TableName=table_name,
             Key={"ticket_id": {"S": ticket_id}},
-            ProjectionExpression="#status, #deadline, #count",
+            ProjectionExpression="#status, #deadline, #count, #error_code",
             ExpressionAttributeNames={
                 "#status": "job_status",
                 "#deadline": "upload_deadline_at",
                 "#count": "expected_file_count",
+                "#error_code": "error_code",
             },
             ConsistentRead=True,
         )
@@ -81,4 +84,17 @@ def handler(
         body["uploadDeadlineAt"] = int(deadline)
     if expected_count is not None:
         body["expectedFileCount"] = int(expected_count)
+    code = None
+    if status == "UPLOAD_EXPIRED":
+        code = "UPLOAD_EXPIRED"
+    elif status == "FAILED_NO_VALID_INPUTS":
+        code = "NO_VALID_INPUTS"
+    elif status == "FAILED":
+        code = item.get("error_code", {}).get("S")
+        if code not in ("INSUFFICIENT_DATA", "PROCESSING_FAILED"):
+            logger.warning("Ticket %s has a missing or unknown failure code", ticket_id)
+            code = "PROCESSING_FAILED"
+    if code:
+        body["failure"] = FAILURES[code]
+        body["links"] = [{"rel": "upload", "href": "/spending-history"}]
     return _response(200, body)

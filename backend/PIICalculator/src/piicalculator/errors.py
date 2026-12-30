@@ -6,6 +6,9 @@ class PIICalculatorError(Exception):
     """Base class for PII Calculator errors."""
     pass
 
+class InsufficientDataError(PIICalculatorError):
+    """The purchase history has too little data to calculate inflation."""
+
 def get_timestamp():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 

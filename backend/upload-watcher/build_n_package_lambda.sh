@@ -15,10 +15,11 @@ rm -rf "$BUILD_DIR" "$PACKAGE_NAME"
 mkdir -p "$BUILD_DIR"
 
 echo "Exporting locked production dependencies..."
-uv export --locked --no-dev --no-emit-project --format requirements-txt \
+uv export --locked --no-dev --no-emit-project --no-emit-package failure-catalog --format requirements-txt \
   --output-file "$BUILD_DIR/requirements.txt" >/dev/null
 
 echo "Installing dependencies inside Docker (Python 3.12, Linux arm64)..."
+cp -R "$SCRIPT_DIR/../failure-catalog/src/failure_catalog" "$BUILD_DIR/failure_catalog"
 docker run --rm \
   -v "$SCRIPT_DIR":/var/task \
   --platform linux/arm64 \
