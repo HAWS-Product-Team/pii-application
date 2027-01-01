@@ -7,7 +7,7 @@ set -e
 # Configuration
 PYTHON_VERSION="3.12"
 BUILD_DIR="build_lambda"
-PACKAGE_NAME="pii-calculator-lambda.zip"
+PACKAGE_NAME="pii-calculator.zip"
 
 echo "Building PIICalculation Lambda package for Linux ARM64..."
 
